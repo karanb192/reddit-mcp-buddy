@@ -188,6 +188,12 @@ function shapeRssPosts(posts: any[]): { posts: any[]; note: string } {
 /**
  * Tool implementations
  */
+/** reddit.com/r/<sub>/s/<code>: the link the Reddit apps' Share button produces. */
+const SHARE_LINK_RE = /^(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/\w+\/s\/\w+\/?$/i;
+export function isShareLink(url: string): boolean {
+  return SHARE_LINK_RE.test(url.trim().split('?')[0].split('#')[0]);
+}
+
 export class RedditTools {
   constructor(private api: RedditAPI, private nsfwMode: NsfwMode = 'ask') {}
 
@@ -434,7 +440,9 @@ export class RedditTools {
 
     if (params.url) {
       // Extract from URL - returns format "subreddit_postid"
-      postIdentifier = this.extractPostIdFromUrl(params.url);
+      // Share links (reddit.com/r/<sub>/s/<code>) carry no post id: ask Reddit where they point first.
+      const url = isShareLink(params.url) ? await this.api.resolveShareLink(params.url) : params.url;
+      postIdentifier = this.extractPostIdFromUrl(url);
     } else if (params.post_id) {
       // If subreddit provided, use it; otherwise getPost will fetch it
       postIdentifier = params.subreddit
@@ -985,7 +993,7 @@ export class RedditTools {
 
     throw new Error(
       'Invalid Reddit URL format. Supported formats: ' +
-      'reddit.com/r/subreddit/comments/id, old.reddit.com/..., np.reddit.com/..., redd.it/id'
+      'reddit.com/r/subreddit/comments/id, reddit.com/r/subreddit/s/code (share links), old.reddit.com/..., np.reddit.com/..., redd.it/id'
     );
   }
 }

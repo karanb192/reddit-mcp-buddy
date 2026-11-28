@@ -621,6 +621,65 @@ export class RedditAPI {
   }
 
   /**
+   * Resolve a share link (reddit.com/r/<sub>/s/<code>) to the post's full URL.
+   * Reddit answers it with a redirect and no body; the redirect is read, never followed,
+   * and only a https reddit.com /comments/ URL is accepted (a code Reddit does not know
+   * redirects to the subreddit page instead). No credentials are sent. Counts as one request.
+   */
+  async resolveShareLink(url: string): Promise<string> {
+    const clean = url.trim().split('?')[0].split('#')[0];
+    const match = clean.match(/(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/(\w+)\/s\/(\w+)/i);
+    if (!match) {
+      throw new Error('Not a Reddit share link');
+    }
+    const cacheKey = CacheManager.createKey('share', match[1].toLowerCase(), match[2]);
+    const cached = this.cache.get<string>(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    if (!this.rateLimiter.canMakeRequest()) {
+      throw new Error(this.rateLimiter.getErrorMessage(this.auth.isAuthenticated()));
+    }
+    this.rateLimiter.recordRequest();
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), this.timeout);
+    try {
+      const response = await fetch(`https://www.reddit.com/r/${match[1]}/s/${match[2]}`, {
+        headers: { 'User-Agent': 'RedditBuddy/1.0 (by /u/karanb192)' },
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      await response.body?.cancel();
+      const location = response.headers.get('location');
+      const fail = (why: string) => new Error(
+        `Could not resolve the Reddit share link (${why}). Open it in a browser and pass the full reddit.com/r/<subreddit>/comments/<id> URL, or pass post_id.`
+      );
+      if (response.status < 300 || response.status >= 400 || !location) {
+        throw fail(`HTTP ${response.status}, no redirect`);
+      }
+      let target: URL;
+      try {
+        target = new URL(location, 'https://www.reddit.com');
+      } catch {
+        throw fail('unreadable redirect');
+      }
+      const host = target.hostname.toLowerCase();
+      if (target.protocol !== 'https:' || !(host === 'reddit.com' || host.endsWith('.reddit.com'))) {
+        throw fail('redirected away from reddit.com');
+      }
+      if (!/\/r\/\w+\/comments\/\w+/i.test(target.pathname)) {
+        throw fail('the link is expired or unknown');
+      }
+      const resolved = `${target.origin}${target.pathname}`;
+      this.cache.set(cacheKey, resolved);
+      return resolved;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  /**
    * Search Reddit
    */
   async search(

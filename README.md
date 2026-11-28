@@ -146,6 +146,7 @@ Get a post and its comments.
   - np.reddit.com (No Participation links)
   - m.reddit.com (mobile links)
   - redd.it short URLs
+  - reddit.com/r/subreddit/s/code share links (the Share button in the Reddit apps; costs 1 extra request, cached)
   - URLs with query params (?utm_source=...) or fragments (#comment)
 - Comments: 20 by default, up to 500
 - Options: comment sorting, depth, link extraction
