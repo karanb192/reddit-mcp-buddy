@@ -138,6 +138,11 @@ const RSS_ENDING_NOTE =
   ' If every subreddit fails this way, Reddit may already have ended logged-out RSS access ' +
   '(announced for 2026-11-13); this server then needs ' + CREDENTIALS_NEEDED;
 
+export function matchShareLink(url: string): RegExpMatchArray | null {
+  const path = url.trim().split(/[?#]/, 1)[0];
+  return path.match(/^(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/(\w+)\/s\/(\w+)\/?$/i);
+}
+
 export class RedditAPI {
   private auth: AuthManager;
   private rateLimiter: RateLimiter;
@@ -620,19 +625,16 @@ export class RedditAPI {
     return data;
   }
 
-  /**
-   * Resolve a share link (reddit.com/r/<sub>/s/<code>) to the post's full URL.
-   * Reddit answers it with a redirect and no body; the redirect is read, never followed,
-   * and only a https reddit.com /comments/ URL is accepted (a code Reddit does not know
-   * redirects to the subreddit page instead). No credentials are sent. Counts as one request.
-   */
+  /** Mobile share codes omit the post ID; Reddit supplies it in a redirect. */
   async resolveShareLink(url: string): Promise<string> {
-    const clean = url.trim().split('?')[0].split('#')[0];
-    const match = clean.match(/(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/(\w+)\/s\/(\w+)/i);
+    this.assertLoggedOutAccessOpen();
+    const match = matchShareLink(url);
     if (!match) {
       throw new Error('Not a Reddit share link');
     }
-    const cacheKey = CacheManager.createKey('share', match[1].toLowerCase(), match[2]);
+    const [, subreddit, code] = match;
+    // The cache normalizes case. Hex preserves each byte of Reddit's opaque share code.
+    const cacheKey = CacheManager.createKey('share', subreddit, Buffer.from(code, 'ascii').toString('hex'));
     const cached = this.cache.get<string>(cacheKey);
     if (cached) {
       return cached;
@@ -645,22 +647,29 @@ export class RedditAPI {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
     try {
-      const response = await fetch(`https://www.reddit.com/r/${match[1]}/s/${match[2]}`, {
-        headers: { 'User-Agent': 'RedditBuddy/1.0 (by /u/karanb192)' },
+      const shareUrl = `${this.baseUrl}/r/${subreddit}/s/${code}`;
+      const response = await fetch(shareUrl, {
+        headers: { 'User-Agent': this.auth.getUserAgent() },
         redirect: 'manual',
         signal: controller.signal,
       });
       await response.body?.cancel();
+      if (response.status === 429 || response.status === 503) {
+        const waitMs = this.getRetryAfterDelay(response)
+          ?? (response.status === 429 ? this.getRateLimitResetDelay(response) : null)
+          ?? this.INITIAL_BACKOFF_MS;
+        throw this.retryWaitError(response.status, waitMs);
+      }
       const location = response.headers.get('location');
       const fail = (why: string) => new Error(
         `Could not resolve the Reddit share link (${why}). Open it in a browser and pass the full reddit.com/r/<subreddit>/comments/<id> URL, or pass post_id.`
       );
-      if (response.status < 300 || response.status >= 400 || !location) {
+      if (![301, 302, 303, 307, 308].includes(response.status) || !location) {
         throw fail(`HTTP ${response.status}, no redirect`);
       }
       let target: URL;
       try {
-        target = new URL(location, 'https://www.reddit.com');
+        target = new URL(location, shareUrl);
       } catch {
         throw fail('unreadable redirect');
       }
@@ -668,12 +677,17 @@ export class RedditAPI {
       if (target.protocol !== 'https:' || !(host === 'reddit.com' || host.endsWith('.reddit.com'))) {
         throw fail('redirected away from reddit.com');
       }
-      if (!/\/r\/\w+\/comments\/\w+/i.test(target.pathname)) {
+      if (!/^\/r\/\w+\/comments\/[a-z0-9]+(?:\/|$)/i.test(target.pathname)) {
         throw fail('the link is expired or unknown');
       }
       const resolved = `${target.origin}${target.pathname}`;
       this.cache.set(cacheKey, resolved);
       return resolved;
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new Error('Reddit share link request timed out. Try again or pass the full post URL.');
+      }
+      throw error;
     } finally {
       clearTimeout(timeoutId);
     }

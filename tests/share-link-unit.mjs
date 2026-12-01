@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { RedditAPI } from '../dist/services/reddit-api.js';
-import { RedditTools, isShareLink } from '../dist/tools/index.js';
+import { RedditAPI, LoggedOutAccessEndedError, matchShareLink } from '../dist/services/reddit-api.js';
+import { RedditTools } from '../dist/tools/index.js';
 import { CacheManager } from '../dist/core/cache.js';
 
 for (const key of Object.keys(process.env)) {
@@ -15,7 +15,7 @@ for (const yes of [
   'https://old.reddit.com/r/a_b/s/Abc123?utm_source=share#x',
   'http://m.reddit.com/r/ClaudeAI/s/xyz',
   'reddit.com/r/test/s/code1',
-]) assert.equal(isShareLink(yes), true, yes);
+]) assert.ok(matchShareLink(yes), yes);
 for (const no of [
   'https://www.reddit.com/r/sideloaded/comments/1xui0fr/title/',
   'https://redd.it/1xui0fr',
@@ -24,7 +24,7 @@ for (const no of [
   'https://www.reddit.com/r/sideloaded/s/abc/extra',
   'https://evil.example/r/sideloaded/s/abc',
   'https://www.reddit.com.evil.example/r/sideloaded/s/abc',
-]) assert.equal(isShareLink(no), false, no);
+]) assert.equal(matchShareLink(no), null, no);
 
 // ── resolveShareLink ─────────────────────────────────────────────────────────
 let requests = [];
@@ -40,12 +40,14 @@ const FULL = 'https://www.reddit.com/r/sideloaded/comments/1xui0fr/i_found_a_way
 
 let allow = true;
 let recorded = 0;
-function makeApi() {
-  const cache = new CacheManager();
+function makeApi(isAuthenticated = () => true, timeout) {
+  const cache = new CacheManager({ cleanupInterval: 0 });
   const api = new RedditAPI({
-    authManager: { isAuthenticated: () => true, getHeaders: async () => ({ Authorization: 'Bearer SECRET' }) },
+    authManager: { isAuthenticated, getUserAgent: () => 'ShareTest/2.0' },
     rateLimiter: { canMakeRequest: () => allow, recordRequest() { recorded++; }, getErrorMessage: () => 'rate limit reached' },
     cacheManager: cache,
+    loggedOutAccessEndsAt: 0,
+    timeout,
   });
   return { api, cache };
 }
@@ -57,7 +59,7 @@ assert.equal(await api.resolveShareLink(LINK + '?utm_source=share'), FULL, 'trac
 assert.equal(requests.length, 1);
 assert.equal(requests[0].url, LINK, 'only the canonical share URL is requested');
 assert.equal(requests[0].init.redirect, 'manual');
-assert.equal(requests[0].init.headers.Authorization, undefined, 'no credentials are sent');
+assert.deepEqual(requests[0].init.headers, { 'User-Agent': 'ShareTest/2.0' });
 assert.equal(recorded, 1, 'counts as one request');
 
 // second call is served from the cache
@@ -65,6 +67,30 @@ mockFetch(() => { throw new Error('must not be called'); });
 assert.equal(await api.resolveShareLink(LINK), FULL);
 assert.equal(requests.length, 0);
 assert.equal(recorded, 1);
+
+const otherCase = LINK.replace('diiXM8Hv6p', 'diixm8hv6p');
+mockFetch(() => redirect('/r/sideloaded/'));
+await assert.rejects(api.resolveShareLink(otherCase), /expired or unknown/);
+assert.deepEqual(requests.map(r => r.url), [otherCase]);
+assert.equal(await api.resolveShareLink(LINK), FULL);
+assert.equal(requests.length, 1, 'the original spelling stays cached');
+
+{
+  let signedIn = true;
+  const { api: client, cache: localCache } = makeApi(() => signedIn);
+  mockFetch(() => redirect(FULL));
+  await client.resolveShareLink(LINK);
+  signedIn = false;
+  localCache.get = () => assert.fail('logged-out lookup reached the cache');
+  mockFetch(() => assert.fail('logged-out lookup reached the network'));
+  const tools = new RedditTools(client);
+  const before = recorded;
+  for (const url of [LINK, otherCase]) {
+    await assert.rejects(tools.getPostDetails({url}), LoggedOutAccessEndedError);
+  }
+  assert.equal(requests.length, 0);
+  assert.equal(recorded, before);
+}
 
 // a relative redirect is read against reddit.com
 {
@@ -81,6 +107,10 @@ const failures = [
   ['a 403 block says there was no redirect', () => new Response('blocked', { status: 403 }), /HTTP 403, no redirect/],
   ['a 200 with no redirect', () => new Response('<html>', { status: 200 }), /HTTP 200, no redirect/],
   ['a redirect without a location', () => redirect(null), /no redirect/],
+  ['a non-post path containing a permalink is refused', () => redirect('/other/r/test/comments/abc/'), /expired or unknown/],
+  ['a 304 is not a redirect', () => redirect(FULL, 304), /HTTP 304, no redirect/],
+  ['Reddit rate limit', () => new Response(null, { status: 429, headers: { 'x-ratelimit-reset': '42' } }), /HTTP 429.*Retry in 43s/],
+  ['temporary outage', () => new Response(null, { status: 503, headers: { 'retry-after': '30' } }), /HTTP 503.*Retry in 30s/],
 ];
 for (const [name, route, pattern] of failures) {
   const { api: a } = makeApi();
@@ -88,6 +118,14 @@ for (const [name, route, pattern] of failures) {
   await assert.rejects(a.resolveShareLink(LINK), pattern, name);
   await assert.rejects(a.resolveShareLink(LINK), pattern, name + ' (not cached as a success)');
   assert.equal(requests.length, 2);
+}
+{
+  const { api: a } = makeApi(() => true, 10);
+  mockFetch((_url, init) => new Promise((_, reject) => {
+    init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+  }));
+  await assert.rejects(a.resolveShareLink(LINK), /share link request timed out/i);
+  assert.equal(requests.length, 1);
 }
 {
   const { api: a } = makeApi();
@@ -138,7 +176,6 @@ allow = true;
   );
 }
 
-cache.destroy?.();
+cache.destroy();
 globalThis.fetch = originalFetch;
 console.log('SHARE-LINK: pass');
-process.exit(0);

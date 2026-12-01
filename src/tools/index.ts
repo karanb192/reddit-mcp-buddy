@@ -3,7 +3,7 @@
  */
 
 import { z } from 'zod';
-import { RedditAPI, RSS_UNKNOWN_SCORE, LoggedOutAccessEndedError, CredentialsRequiredError } from '../services/reddit-api.js';
+import { RedditAPI, RSS_UNKNOWN_SCORE, LoggedOutAccessEndedError, CredentialsRequiredError, matchShareLink } from '../services/reddit-api.js';
 import { ContentProcessor } from '../services/content-processor.js';
 import { RedditListing, RedditPost } from '../types/reddit.types.js';
 import { NsfwMode, resolveIncludeNsfw, hidesNsfw, lockedOut, nsfwHint, nsfwHiddenNote, NSFW_NEVER_MESSAGE, INCLUDE_NSFW_DESCRIPTION } from '../core/nsfw.js';
@@ -188,12 +188,6 @@ function shapeRssPosts(posts: any[]): { posts: any[]; note: string } {
 /**
  * Tool implementations
  */
-/** reddit.com/r/<sub>/s/<code>: the link the Reddit apps' Share button produces. */
-const SHARE_LINK_RE = /^(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/\w+\/s\/\w+\/?$/i;
-export function isShareLink(url: string): boolean {
-  return SHARE_LINK_RE.test(url.trim().split('?')[0].split('#')[0]);
-}
-
 export class RedditTools {
   constructor(private api: RedditAPI, private nsfwMode: NsfwMode = 'ask') {}
 
@@ -441,7 +435,7 @@ export class RedditTools {
     if (params.url) {
       // Extract from URL - returns format "subreddit_postid"
       // Share links (reddit.com/r/<sub>/s/<code>) carry no post id: ask Reddit where they point first.
-      const url = isShareLink(params.url) ? await this.api.resolveShareLink(params.url) : params.url;
+      const url = matchShareLink(params.url) ? await this.api.resolveShareLink(params.url) : params.url;
       postIdentifier = this.extractPostIdFromUrl(url);
     } else if (params.post_id) {
       // If subreddit provided, use it; otherwise getPost will fetch it
