@@ -146,6 +146,7 @@ Get a post and its comments.
   - np.reddit.com (No Participation links)
   - m.reddit.com (mobile links)
   - redd.it short URLs
+  - reddit.com/r/subreddit/s/code from the Reddit apps' Share button. The first lookup costs one extra request. If Reddit blocks the redirect, pass the full post URL or post ID.
   - URLs with query params (?utm_source=...) or fragments (#comment)
 - Comments: 20 by default, up to 500
 - Options: comment sorting, depth, link extraction

@@ -3,7 +3,7 @@
  */
 
 import { z } from 'zod';
-import { RedditAPI, RSS_UNKNOWN_SCORE, LoggedOutAccessEndedError, CredentialsRequiredError } from '../services/reddit-api.js';
+import { RedditAPI, RSS_UNKNOWN_SCORE, LoggedOutAccessEndedError, CredentialsRequiredError, matchShareLink } from '../services/reddit-api.js';
 import { ContentProcessor } from '../services/content-processor.js';
 import { RedditListing, RedditPost } from '../types/reddit.types.js';
 import { NsfwMode, resolveIncludeNsfw, hidesNsfw, lockedOut, nsfwHint, nsfwHiddenNote, NSFW_NEVER_MESSAGE, INCLUDE_NSFW_DESCRIPTION } from '../core/nsfw.js';
@@ -434,7 +434,9 @@ export class RedditTools {
 
     if (params.url) {
       // Extract from URL - returns format "subreddit_postid"
-      postIdentifier = this.extractPostIdFromUrl(params.url);
+      // Share links (reddit.com/r/<sub>/s/<code>) carry no post id: ask Reddit where they point first.
+      const url = matchShareLink(params.url) ? await this.api.resolveShareLink(params.url) : params.url;
+      postIdentifier = this.extractPostIdFromUrl(url);
     } else if (params.post_id) {
       // If subreddit provided, use it; otherwise getPost will fetch it
       postIdentifier = params.subreddit
@@ -985,7 +987,7 @@ export class RedditTools {
 
     throw new Error(
       'Invalid Reddit URL format. Supported formats: ' +
-      'reddit.com/r/subreddit/comments/id, old.reddit.com/..., np.reddit.com/..., redd.it/id'
+      'reddit.com/r/subreddit/comments/id, reddit.com/r/subreddit/s/code (share links), old.reddit.com/..., np.reddit.com/..., redd.it/id'
     );
   }
 }

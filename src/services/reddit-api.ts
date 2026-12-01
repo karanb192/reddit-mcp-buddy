@@ -138,6 +138,11 @@ const RSS_ENDING_NOTE =
   ' If every subreddit fails this way, Reddit may already have ended logged-out RSS access ' +
   '(announced for 2026-11-13); this server then needs ' + CREDENTIALS_NEEDED;
 
+export function matchShareLink(url: string): RegExpMatchArray | null {
+  const path = url.trim().split(/[?#]/, 1)[0];
+  return path.match(/^(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/(\w+)\/s\/(\w+)\/?$/i);
+}
+
 export class RedditAPI {
   private auth: AuthManager;
   private rateLimiter: RateLimiter;
@@ -618,6 +623,74 @@ export class RedditAPI {
     this.cache.set(cacheKey, data);
     
     return data;
+  }
+
+  /** Mobile share codes omit the post ID; Reddit supplies it in a redirect. */
+  async resolveShareLink(url: string): Promise<string> {
+    this.assertLoggedOutAccessOpen();
+    const match = matchShareLink(url);
+    if (!match) {
+      throw new Error('Not a Reddit share link');
+    }
+    const [, subreddit, code] = match;
+    // The cache normalizes case. Hex preserves each byte of Reddit's opaque share code.
+    const cacheKey = CacheManager.createKey('share', subreddit, Buffer.from(code, 'ascii').toString('hex'));
+    const cached = this.cache.get<string>(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    if (!this.rateLimiter.canMakeRequest()) {
+      throw new Error(this.rateLimiter.getErrorMessage(this.auth.isAuthenticated()));
+    }
+    this.rateLimiter.recordRequest();
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), this.timeout);
+    try {
+      const shareUrl = `${this.baseUrl}/r/${subreddit}/s/${code}`;
+      const response = await fetch(shareUrl, {
+        headers: { 'User-Agent': this.auth.getUserAgent() },
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      await response.body?.cancel();
+      if (response.status === 429 || response.status === 503) {
+        const waitMs = this.getRetryAfterDelay(response)
+          ?? (response.status === 429 ? this.getRateLimitResetDelay(response) : null)
+          ?? this.INITIAL_BACKOFF_MS;
+        throw this.retryWaitError(response.status, waitMs);
+      }
+      const location = response.headers.get('location');
+      const fail = (why: string) => new Error(
+        `Could not resolve the Reddit share link (${why}). Open it in a browser and pass the full reddit.com/r/<subreddit>/comments/<id> URL, or pass post_id.`
+      );
+      if (![301, 302, 303, 307, 308].includes(response.status) || !location) {
+        throw fail(`HTTP ${response.status}, no redirect`);
+      }
+      let target: URL;
+      try {
+        target = new URL(location, shareUrl);
+      } catch {
+        throw fail('unreadable redirect');
+      }
+      const host = target.hostname.toLowerCase();
+      if (target.protocol !== 'https:' || !(host === 'reddit.com' || host.endsWith('.reddit.com'))) {
+        throw fail('redirected away from reddit.com');
+      }
+      if (!/^\/r\/\w+\/comments\/[a-z0-9]+(?:\/|$)/i.test(target.pathname)) {
+        throw fail('the link is expired or unknown');
+      }
+      const resolved = `${target.origin}${target.pathname}`;
+      this.cache.set(cacheKey, resolved);
+      return resolved;
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new Error('Reddit share link request timed out. Try again or pass the full post URL.');
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
 
   /**

@@ -7,6 +7,8 @@ import { join } from 'path';
 import { promises as fs } from 'fs';
 import { z } from 'zod';
 
+const DEFAULT_USER_AGENT = 'RedditBuddy/1.0 (by /u/karanb192)';
+
 export interface AuthConfig {
   clientId: string;
   clientSecret: string;  // Required for script apps
@@ -103,7 +105,7 @@ export class AuthManager {
       username,
       password,
       refreshToken,
-      userAgent: userAgent || 'RedditBuddy/1.0 (by /u/karanb192)'
+      userAgent: userAgent || DEFAULT_USER_AGENT
     };
   }
 
@@ -191,6 +193,10 @@ export class AuthManager {
    */
   getConfig(): AuthConfig | null {
     return this.config;
+  }
+
+  getUserAgent(): string {
+    return this.config?.userAgent || DEFAULT_USER_AGENT;
   }
 
   invalidateAccessToken(): void {
@@ -300,7 +306,7 @@ export class AuthManager {
         headers: {
           'Authorization': `Basic ${auth}`,
           'Content-Type': 'application/x-www-form-urlencoded',
-          'User-Agent': this.config.userAgent || 'RedditBuddy/1.0 (by /u/karanb192)'
+          'User-Agent': this.getUserAgent()
         },
         body
       });
@@ -397,7 +403,7 @@ export class AuthManager {
    */
   async getHeaders(): Promise<Record<string, string>> {
     const headers: Record<string, string> = {
-      'User-Agent': this.config?.userAgent || 'RedditBuddy/1.0 (by /u/karanb192)',
+      'User-Agent': this.getUserAgent(),
       'Accept': 'application/json',
       'Accept-Language': 'en-US,en;q=0.9',
       'Cache-Control': 'no-cache'
