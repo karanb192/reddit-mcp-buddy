@@ -2448,6 +2448,7 @@ assert "Tool input: calls over 1000 array elements and object keys are refused b
 assert "Security: HTTP body limit counts bytes, upstream error text is capped" "node tests/security-unit.mjs"
 assert "find_subreddits: two requests, name check, NSFW filter, odd responses, cache, and the credentials error" "node tests/find-subreddits-unit.mjs"
 assert "NSFW setting: ask, never and always across browse, search, subreddit discovery, post details and user analysis" "node tests/nsfw-unit.mjs"
+assert "get_post_details text length: default cuts with markers, raised limits, emoji-safe cut, extract_links, bounds" "node tests/post-text-length-unit.mjs"
 assert "Share links: reddit.com/r/<sub>/s/<code> resolved by one redirect read, host and path checks, cache, rate limit" "node tests/share-link-unit.mjs"
 
 # ═══════════════════════════════════════════════════════════════════════════════

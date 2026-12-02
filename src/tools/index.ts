@@ -60,6 +60,10 @@ export const getPostDetailsSchema = z.object({
   comment_depth: z.number().min(1).max(10).optional().default(3).describe('Default 3, range (1-10). Override ONLY IF user specifies.'),
   extract_links: z.boolean().optional().default(false),
   max_top_comments: z.number().min(1).max(20).optional().default(5).describe('Default 5, range (1-20). Change ONLY IF user requests.'),
+  max_content_chars: z.number().int().min(100).max(40000).optional().default(1000)
+    .describe('Most characters of the post text to return. Default 1000, up to 40000 (Reddit\'s own limit, so 40000 always returns the whole post). When content_truncated is true, call again with a higher value to read the rest.'),
+  max_comment_chars: z.number().int().min(100).max(10000).optional().default(500)
+    .describe('Most characters of each comment to return. Default 500, up to 10000 (Reddit\'s own limit). Comments cut short have body_truncated: true.'),
 });
 
 export const userAnalysisSchema = z.object({
@@ -188,6 +192,13 @@ function shapeRssPosts(posts: any[]): { posts: any[]; note: string } {
 /**
  * Tool implementations
  */
+/** The first max characters of text, never splitting an emoji or other surrogate pair. */
+export function cutText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const last = text.charCodeAt(max - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
+
 export class RedditTools {
   constructor(private api: RedditAPI, private nsfwMode: NsfwMode = 'ask') {}
 
@@ -464,6 +475,10 @@ export class RedditTools {
     }
 
     // Extract essential post fields
+    // Callers that skip the schema (tests, HTTP) get the old limits.
+    const maxContent = params.max_content_chars ?? 1000;
+    const maxComment = params.max_comment_chars ?? 500;
+
     const cleanPost = {
       id: post.id,
       title: post.title,
@@ -477,7 +492,10 @@ export class RedditTools {
       subreddit: post.subreddit,
       is_video: post.is_video,
       is_text_post: post.is_self,
-      content: post.selftext?.substring(0, 1000), // More text for post details
+      content: post.selftext === undefined ? undefined : cutText(post.selftext, maxContent),
+      ...(post.selftext && post.selftext.length > maxContent
+        ? { content_truncated: true, content_length: post.selftext.length }
+        : {}),
       nsfw: post.over_18,
       link_flair_text: post.link_flair_text,
       stickied: post.stickied,
@@ -493,6 +511,7 @@ export class RedditTools {
       depth: number;
       is_op: boolean;
       permalink: string;
+      body_truncated?: boolean;
       replies: CommentNode[];
     }
 
@@ -507,7 +526,8 @@ export class RedditTools {
           id: c.id,
           author: c.author,
           score: c.score,
-          body: (c.body || '').substring(0, 500),
+          body: cutText(c.body || '', maxComment),
+          ...((c.body || '').length > maxComment ? { body_truncated: true } : {}),
           created_utc: c.created_utc,
           depth: c.depth,
           is_op: c.is_submitter ?? false,
