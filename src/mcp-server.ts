@@ -384,7 +384,7 @@ POSTING (write tools enabled, acting as u/${services.actingUser}):
     },
     {
       name: 'get_post_details',
-      description: 'Fetch a Reddit post with its comments. Requires EITHER url OR post_id. IMPORTANT: When using post_id alone, an extra API call is made to fetch the subreddit first (2 calls total). For better efficiency, always provide the subreddit parameter when known (1 call total).',
+      description: 'Fetch a Reddit post with its comments. Requires EITHER url OR post_id. IMPORTANT: When using post_id alone, an extra API call is made to fetch the subreddit first (2 calls total). For better efficiency, always provide the subreddit parameter when known (1 call total). Post text is cut at max_content_chars (default 1000) and each comment at max_comment_chars (default 500); when content_truncated is true and you need more of the post text, call again with max_content_chars up to 40000 to read the whole post.',
       inputSchema: zodSchemaToMCPInputSchema(getPostDetailsSchema, 'get_post_details'),
       annotations: { readOnlyHint: true }
     },

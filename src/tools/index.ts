@@ -60,6 +60,10 @@ export const getPostDetailsSchema = z.object({
   comment_depth: z.number().min(1).max(10).optional().default(3).describe('Default 3, range (1-10). Override ONLY IF user specifies.'),
   extract_links: z.boolean().optional().default(false),
   max_top_comments: z.number().min(1).max(20).optional().default(5).describe('Default 5, range (1-20). Change ONLY IF user requests.'),
+  max_content_chars: z.number().int().min(100).max(40000).optional().default(1000)
+    .describe('Most characters of the post text to return. Default 1000, up to 40000 (Reddit\'s own limit, so 40000 always returns the whole post). When content_truncated is true and you need more of the post text, call again with a higher value.'),
+  max_comment_chars: z.number().int().min(100).max(10000).optional().default(500)
+    .describe('Most characters of each comment to return. Default 500, up to 10000 (Reddit\'s own limit). Comments cut short have body_truncated: true.'),
 });
 
 export const userAnalysisSchema = z.object({
@@ -188,6 +192,26 @@ function shapeRssPosts(posts: any[]): { posts: any[]; note: string } {
 /**
  * Tool implementations
  */
+/** Characters as code points, so an emoji counts once, as it does against Reddit's length limits. */
+export function charCount(text: string): number {
+  let n = 0;
+  for (const _ of text) n++;
+  return n;
+}
+
+/** The first max characters of text, counted as code points; a cut never splits one, though it can drop part of a combined emoji such as a skin tone. */
+export function cutText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let units = 0;
+  let chars = 0;
+  for (const ch of text) {
+    if (chars === max) break;
+    units += ch.length;
+    chars++;
+  }
+  return text.slice(0, units);
+}
+
 export class RedditTools {
   constructor(private api: RedditAPI, private nsfwMode: NsfwMode = 'ask') {}
 
@@ -464,6 +488,14 @@ export class RedditTools {
     }
 
     // Extract essential post fields
+    // Callers that skip the schema (tests, HTTP) get the old limits.
+    const maxContent = params.max_content_chars ?? 1000;
+    const maxComment = params.max_comment_chars ?? 500;
+
+    const selftext: string | undefined = post.selftext ?? undefined;
+    const content = selftext === undefined ? undefined : cutText(selftext, maxContent);
+    const contentTruncated = selftext !== undefined && content !== undefined && content.length < selftext.length;
+
     const cleanPost = {
       id: post.id,
       title: post.title,
@@ -477,7 +509,8 @@ export class RedditTools {
       subreddit: post.subreddit,
       is_video: post.is_video,
       is_text_post: post.is_self,
-      content: post.selftext?.substring(0, 1000), // More text for post details
+      content,
+      ...(contentTruncated ? { content_truncated: true, content_length: charCount(selftext) } : {}),
       nsfw: post.over_18,
       link_flair_text: post.link_flair_text,
       stickied: post.stickied,
@@ -493,8 +526,12 @@ export class RedditTools {
       depth: number;
       is_op: boolean;
       permalink: string;
+      body_truncated?: boolean;
       replies: CommentNode[];
     }
+
+    // Links come from each comment's full text, so a short max_comment_chars never cuts a URL.
+    const links = new Set<string>();
 
     const buildCommentTree = (listing: typeof commentsListing): CommentNode[] => {
       const nodes: CommentNode[] = [];
@@ -503,11 +540,17 @@ export class RedditTools {
         // 'more' stubs are not comments at all.
         if (child.kind !== 't1' || !child.data) continue;
         const c = child.data;
+        const body = c.body || '';
+        if (params.extract_links) {
+          for (const url of body.match(/https?:\/\/[^\s]+/g) || []) links.add(url);
+        }
+        const clipped = cutText(body, maxComment);
         const node: CommentNode = {
           id: c.id,
           author: c.author,
           score: c.score,
-          body: (c.body || '').substring(0, 500),
+          body: clipped,
+          ...(clipped.length < body.length ? { body_truncated: true } : {}),
           created_utc: c.created_utc,
           depth: c.depth,
           is_op: c.is_submitter ?? false,
@@ -535,15 +578,6 @@ export class RedditTools {
 
     // Extract links if requested
     if (params.extract_links) {
-      const links = new Set<string>();
-      const extractLinks = (nodes: CommentNode[]) => {
-        for (const node of nodes) {
-          const urls = node.body.match(/https?:\/\/[^\s]+/g) || [];
-          urls.forEach(url => links.add(url));
-          if (node.replies.length) extractLinks(node.replies);
-        }
-      };
-      extractLinks(commentTree);
       result.extracted_links = Array.from(links);
     }
 
