@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { RedditTools, getPostDetailsSchema, cutText } from '../dist/tools/index.js';
+import { RedditTools, getPostDetailsSchema, cutText, charCount } from '../dist/tools/index.js';
 import { createMCPServer } from '../dist/mcp-server.js';
 
 for (const key of Object.keys(process.env)) {
@@ -13,8 +13,12 @@ globalThis.fetch = async () => { throw new Error('network is not allowed in this
 // ── cutText ──────────────────────────────────────────────────────────────────
 assert.equal(cutText('short', 100), 'short');
 assert.equal(cutText('abcdef', 3), 'abc');
-assert.equal(cutText('ab😀cd', 3), 'ab', 'never splits a surrogate pair');
-assert.equal(cutText('ab😀cd', 4), 'ab😀');
+assert.equal(cutText('ab😀cd', 2), 'ab');
+assert.equal(cutText('ab😀cd', 3), 'ab😀', 'an emoji is one code point and a cut never splits a code point');
+assert.equal(cutText('ab😀cd', 4), 'ab😀c');
+assert.equal(cutText('😀😀😀', 2), '😀😀');
+assert.equal(charCount('ab😀cd'), 5);
+assert.equal(charCount(''), 0);
 
 // ── get_post_details ─────────────────────────────────────────────────────────
 const BODY = 'x'.repeat(2500) + 'THE-END';
@@ -69,6 +73,26 @@ const parse = extra => getPostDetailsSchema.parse({ post_id: 'p1', subreddit: 's
   assert.equal('content_truncated' in out.post, false);
 }
 
+// a null post body returns the post, as it did before this option existed
+{
+  const out = await tools(null).getPostDetails(parse({}));
+  assert.equal(out.post.content, undefined);
+  assert.equal('content_truncated' in out.post, false);
+  assert.equal(out.top_comments.length, 2);
+}
+
+// at the 40000 maximum, a post of 40000 characters ending in an emoji comes back whole
+{
+  const edge = 'x'.repeat(39999) + '😀';
+  const out = await tools(edge).getPostDetails(parse({ max_content_chars: 40000 }));
+  assert.equal(out.post.content, edge);
+  assert.equal('content_truncated' in out.post, false);
+  const cut = await tools(edge).getPostDetails(parse({ max_content_chars: 39999 }));
+  assert.equal(cut.post.content, 'x'.repeat(39999));
+  assert.equal(cut.post.content_truncated, true);
+  assert.equal(cut.post.content_length, 40000, 'length counts characters, not UTF-16 units');
+}
+
 // callers that skip the schema get the old limits
 {
   const out = await tools().getPostDetails({ post_id: 'p1', subreddit: 'sub', comment_limit: 20, comment_sort: 'best', comment_depth: 3, extract_links: false, max_top_comments: 5 });
@@ -76,13 +100,22 @@ const parse = extra => getPostDetailsSchema.parse({ post_id: 'p1', subreddit: 's
   assert.equal(out.top_comments[0].body.length, 500);
 }
 
-// extract_links sees links past the old 500-character cut once the limit is raised
+// extract_links reads each comment's full text, whatever max_comment_chars cuts from the body
 {
   const linked = 'w'.repeat(600) + ' https://example.com/late-link';
-  const api = { getPost: async () => { const l = listing(); l[1].data.children[0].data.body = linked; return l; } };
+  const midCut = 'v'.repeat(90) + ' https://example.com/a/long/path?q=1';
+  const api = { getPost: async () => {
+    const l = listing();
+    l[1].data.children[0].data.body = linked;
+    l[1].data.children[1].data.body = midCut;
+    return l;
+  } };
   const t = new RedditTools(api);
-  assert.deepEqual((await t.getPostDetails(parse({ extract_links: true }))).extracted_links, []);
-  assert.deepEqual((await t.getPostDetails(parse({ extract_links: true, max_comment_chars: 1000 }))).extracted_links, ['https://example.com/late-link']);
+  const want = ['https://example.com/late-link', 'https://example.com/a/long/path?q=1'];
+  assert.deepEqual((await t.getPostDetails(parse({ extract_links: true }))).extracted_links, want);
+  const short = await t.getPostDetails(parse({ extract_links: true, max_comment_chars: 100 }));
+  assert.deepEqual(short.extracted_links, want, 'a URL cut in the body is still whole in extracted_links');
+  assert.equal(short.top_comments[1].body_truncated, true);
 }
 
 // input bounds

@@ -11,7 +11,7 @@ export interface RedditPost {
   score: number;
   num_comments: number;
   created_utc: number;
-  selftext?: string;
+  selftext?: string | null;
   url: string;
   permalink: string;
   is_video?: boolean;
