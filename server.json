@@ -55,7 +55,7 @@
     },
     {
       "name": "get_post_details",
-      "description": "Get detailed information about a Reddit post including full comment threads. Supports comment sorting, depth control, and link extraction."
+      "description": "Get a Reddit post and its top comments. Supports comment sorting, depth control, and link extraction."
     },
     {
       "name": "user_analysis",

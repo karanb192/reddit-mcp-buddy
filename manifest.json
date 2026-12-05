@@ -45,7 +45,7 @@
     },
     {
       "name": "get_post_details",
-      "description": "Get full post details including all comments"
+      "description": "Get a post and its top comments, with comment sorting and depth control"
     },
     {
       "name": "user_analysis",
