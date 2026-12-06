@@ -235,6 +235,19 @@ function trimBareUrl(url: string): string {
 
 const MAX_DESTINATION = 4096;
 const BARE_LINK_STOP = new Set(['<', '>', '`']);
+// <https://...>: CommonMark autolinks bind tighter than link brackets, and they end at the first '>'.
+const AUTOLINK = /<(https?:\/\/[^\s<>]*)>/iy;
+const BLANK_LINE = /\n[ \t]*\n/y;
+
+function autolinkAt(text: string, i: number): string | null {
+  AUTOLINK.lastIndex = i;
+  return AUTOLINK.exec(text)?.[1] ?? null;
+}
+
+function blankLineAt(text: string, i: number): boolean {
+  BLANK_LINE.lastIndex = i;
+  return BLANK_LINE.test(text);
+}
 
 // CommonMark: a backslash before any ASCII punctuation character stands for that character.
 const unescapeMarkdown = (url: string) => url.replace(/\\([!-/:-@[-`{-~])/g, '$1');
@@ -287,7 +300,10 @@ function readDestination(text: string, i: number): { url: string; end: number } 
   const opener = text[i];
   if (i < limit && (opener === '"' || opener === "'" || opener === '(')) {
     const closer = opener === '(' ? ')' : opener;
-    for (i++; i < limit && text[i] !== closer; i++) if (text[i] === '\\') i++;
+    for (i++; i < limit && text[i] !== closer; i++) {
+      if (text[i] === '\\') i++;
+      else if (blankLineAt(text, i)) return null;
+    }
     if (i >= limit) return null;
     i = skipSpace(text, i + 1, limit);
   }
@@ -306,6 +322,17 @@ function markdownLinks(text: string): Array<{ start: number; end: number; url: s
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === '\\') { i++; continue; }
+    if (c === '<') {
+      const auto = autolinkAt(text, i);
+      if (auto !== null) i += auto.length + 1;
+      continue;
+    }
+    if (c === '\n' && blankLineAt(text, i)) {
+      // A blank line ends the paragraph: brackets left open there are plain text.
+      openers.length = 0;
+      activeFrom = 0;
+      continue;
+    }
     if (c === '[') { openers.push(i); continue; }
     if (c !== ']' || openers.length === 0) continue;
     const start = openers.pop()!;
@@ -352,6 +379,13 @@ export function extractUrls(body: string): string[] {
       start.lastIndex = links[next].end;
       continue;
     }
+    const auto = text[from - 1] === '<' ? autolinkAt(text, from - 1) : null;
+    if (auto !== null) {
+      start.lastIndex = from + auto.length + 1;
+      const url = unescapeMarkdown(auto);
+      if (isWebUrl(url)) urls.push(url);
+      continue;
+    }
     // A bare link ends at whitespace, < > or `, where a Markdown link begins (https://a.com[t](https://b.com)),
     // and at "](" when the text of an unfinished link is a URL ([https://a.com](unfinished). Each character is
     // read once.
@@ -360,8 +394,7 @@ export function extractUrls(body: string): string[] {
     while (to < bound && !BARE_LINK_STOP.has(text[to]) && !/\s/.test(text[to]) && !(text[to] === ']' && text[to + 1] === '(')) to++;
     const raw = text.slice(from, to);
     start.lastIndex = to;
-    const explicit = text[from - 1] === '<' && text[from + raw.length] === '>';
-    const url = explicit ? unescapeMarkdown(raw) : trimBareUrl(unescapeMarkdown(raw));
+    const url = trimBareUrl(unescapeMarkdown(raw));
     if (isWebUrl(url)) urls.push(url);
   }
   for (; next < links.length; next++) if (isWebUrl(links[next].url)) urls.push(links[next].url);

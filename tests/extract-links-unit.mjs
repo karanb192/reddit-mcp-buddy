@@ -45,6 +45,14 @@ const cases = [
   ['[a [b](https://b.example)] [c](https://c.example)', ['https://b.example', 'https://c.example']],
   // escapes inside <destination>
   ['[site](<https://dest.example/a\\>b!>)', ['https://dest.example/a>b!']],
+  // <url> is a link of its own: brackets inside it are text
+  ['<https://e.example/a](b)>', ['https://e.example/a](b)']],
+  ['<https://e.example/a[b](c)>', ['https://e.example/a[b](c)']],
+  ['see <https://e.example/a!>.', ['https://e.example/a!']],
+  // a blank line ends the paragraph, and brackets left open there
+  ['ends with [https://shown.example\n\nnew paragraph](https://dest.example)', ['https://shown.example', 'https://dest.example']],
+  ['[t](https://dest.example/a "title\n\nhttps://next.example")', ['https://dest.example/a', 'https://next.example']],
+  ['[t](https://dest.example/a "two\nlines")', ['https://dest.example/a']],
   // any escaped ASCII punctuation stands for itself
   ['[docs](https://e.example/search\\?q=x)', ['https://e.example/search?q=x']],
   ['[docs](<https://e.example/search\\?q=x\\&y=1>)', ['https://e.example/search?q=x&y=1']],
@@ -90,6 +98,9 @@ for (const [input, want] of cases) assert.deepEqual(extractUrls(input), want, JS
   extractUrls('https://a.b]('.repeat(900));
   extractUrls('https://a.b[t](https://c.d)'.repeat(400));
   extractUrls('https://a.b' + 'x'.repeat(9000) + '[t](https://c.d)');
+  extractUrls('<https://a.b'.repeat(800));
+  extractUrls('[a\n\n'.repeat(2000));
+  extractUrls('[t](https://a.b "' + '\n'.repeat(4000));
   assert.ok(Date.now() - t < 500, 'linear enough on 10000-character comments');
 }
 
