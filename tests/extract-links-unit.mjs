@@ -34,6 +34,20 @@ const cases = [
   ['https://shop.example/search?filter=price>50', ['https://shop.example/search?filter=price>50']],
   ['https://e.example/?q=AT&amp;T', ['https://e.example/?q=AT&amp;T']],
   ['https://example.com/a; next', ['https://example.com/a;']],
+  // a destination ended by a space before its title keeps every character, and so does ']( url'
+  ['[bitwise AND](https://docs.python.org/3/library/operator.html#operator.and_ "Python docs")', ['https://docs.python.org/3/library/operator.html#operator.and_']],
+  ['[docs]( https://example.com/a_)', ['https://example.com/a_']],
+  // escaped characters never end a link
+  ['[manual](https://docs.example/part\\)2.pdf)', ['https://docs.example/part\\)2.pdf']],
+  ['<https://docs.example/a\\>b>', ['https://docs.example/a\\>b']],
+  // a backtick is dropped only when it closes inline code
+  ['https://e.example/?query=`level`', ['https://e.example/?query=`level`']],
+  // main's scan is case-sensitive: an inner lowercase URL is its own run
+  ['HTTPS://redirect.example/?next=https://docs.example/guide', ['https://docs.example/guide']],
+  // odd runs come back as found
+  ['https:///example.org/docs', ['https:///example.org/docs']],
+  ['https://?q=abc', ['https://?q=abc']],
+  ['https://.', ['https://.']],
   ['just https:// nothing', []],
   ['no links here', []],
   ['', []],
@@ -56,13 +70,13 @@ const samples = [
   '[outer [inner](https://in.example) see https://also.example ](/r/foo)',
   'ends with [https://shown.example\n\nnew paragraph](https://dest.example)',
   '&lt;https://example.org/wow!&gt;',
+  'HTTPS://archive.example/web/https://orig.example/x and https:///example.org',
 ];
+// main's exact scan, no exclusions
+const mainRuns = text => text.match(/https?:\/\/[^\s]+/g) || [];
 for (const text of samples) {
   const got = extractUrls(text);
-  for (const run of text.match(/https?:\/\/\S+/gi) || []) {
-    if (!/^https?:\/\/[^/?#\s.,:;!?*_~'"`)\]>]/i.test(run)) continue; // nothing usable after the scheme
-    assert.ok(got.some(url => run.startsWith(url)), `${JSON.stringify(text)} lost ${run}`);
-  }
+  for (const run of mainRuns(text)) assert.ok(got.some(url => run.startsWith(url)), `${JSON.stringify(text)} lost ${run}`);
 }
 
 // long inputs stay fast (Reddit comments are at most 10000 characters)

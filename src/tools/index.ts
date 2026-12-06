@@ -212,8 +212,8 @@ export function cutText(text: string, max: number): string {
   return text.slice(0, units);
 }
 
-// GitHub Flavored Markdown leaves these out of a link when they end it; a backtick there closes inline code.
-const TRAILING_PUNCTUATION = `?!.,:*_~'"\``;
+// GitHub Flavored Markdown leaves these out of a link when they end it.
+const TRAILING_PUNCTUATION = `?!.,:*_~'"`;
 
 /** Drops trailing punctuation and a closing ')' or ']' the link did not open, as GFM does for a bare link. */
 function trimTrailing(url: string): string {
@@ -230,12 +230,13 @@ function trimTrailing(url: string): string {
   return url.slice(0, end);
 }
 
-/** Where a Markdown link destination ends: the ')' that closes "](", allowing balanced parentheses inside. */
-function destinationEnd(url: string): number {
+/** Index of the first unescaped closer at depth 0, counting the opener when given; -1 if none. */
+function closerAt(url: string, closer: string, opener?: string): number {
   let depth = 0;
   for (let i = 0; i < url.length; i++) {
-    if (url[i] === '(') depth++;
-    else if (url[i] === ')' && depth-- === 0) return i;
+    if (url[i] === '\\') { i++; continue; }
+    if (opener && url[i] === opener) depth++;
+    else if (url[i] === closer && depth-- === 0) return i;
   }
   return -1;
 }
@@ -254,37 +255,46 @@ function linkTextEnd(url: string): number {
 }
 
 /**
- * The URLs in a comment: every run of non-space characters starting at http:// or https://, cleaned where
+ * The URLs in a comment: every run main's scan finds (http:// or https:// up to whitespace), cut only where
  * Markdown or a sentence added characters to it. A Markdown link [text](url) gives its destination without
- * the closing ')'; <url> ends at its '>'; a URL in link text ends at the ']' that closes it; any other URL drops
- * what GFM leaves out of a bare link (a full stop, a closing bracket it did not open). Nothing else is
- * removed, so every URL a plain scan finds is still returned, at most shortened.
+ * the closing ')' (a destination ended by a space, before a title, is kept whole); <url> ends at its '>'; a URL
+ * in link text ends at the ']' that closes it; inline code drops its closing backtick; any other URL drops what
+ * GFM leaves out of a bare link (a full stop, a closing bracket it did not open). Escaped characters never end
+ * a link. When a cut would leave only the scheme, the run is kept as found, so every URL main's scan finds is
+ * still returned, at most shortened.
  */
 export function extractUrls(body: string): string[] {
   const urls: string[] = [];
+  // Backticks seen so far on each line, to tell whether a URL sits inside inline code.
+  const ticks = new Int32Array(body.length + 1);
+  for (let i = 0; i < body.length; i++) ticks[i + 1] = body[i] === '\n' ? 0 : ticks[i] + (body[i] === '`' ? 1 : 0);
   const pending: Array<{ text: string; at: number }> = [];
-  for (const m of body.matchAll(/https?:\/\/\S+/gi)) pending.push({ text: m[0], at: m.index });
+  for (const m of body.matchAll(/https?:\/\/[^\s]+/g)) pending.push({ text: m[0], at: m.index });
   while (pending.length) {
     const { text, at } = pending.shift()!;
+    const runEndsAtSpace = at + text.length === body.length || /\s/.test(body[at + text.length]);
+    const before = body.slice(Math.max(0, at - 64), at).replace(/[ \t]+$/, '').slice(-2);
     let url = text;
-    const before = body.slice(Math.max(0, at - 2), at);
-    const end = before === '](' ? destinationEnd(url) : -1;
-    if (end >= 0) {
-      url = url.slice(0, end);
-    } else if (before.endsWith('<') && url.includes('>')) {
-      url = url.slice(0, url.indexOf('>'));
+    if (before === '](') {
+      const end = closerAt(url, ')', '(');
+      // No ')' in the run: a space ended the destination before its title, so the run is the destination.
+      if (end >= 0) url = url.slice(0, end);
+      else if (!runEndsAtSpace) url = trimTrailing(url);
+    } else if (before.endsWith('<') && closerAt(url, '>') >= 0) {
+      url = url.slice(0, closerAt(url, '>'));
     } else {
       const label = linkTextEnd(url);
       if (label >= 0) {
         // The rest may hold the link's destination, [https://a](https://b): read it as a URL of its own.
         const rest = url.slice(label + 2);
-        const next = rest.search(/https?:\/\//i);
+        const next = rest.search(/https?:\/\//);
         if (next >= 0) pending.unshift({ text: rest.slice(next), at: at + label + 2 + next });
         url = url.slice(0, label);
       }
+      if (ticks[at] % 2 === 1) url = url.replace(/`+$/, ''); // inside inline code
       url = trimTrailing(url);
     }
-    if (/^https?:\/\/[^/?#]/i.test(url)) urls.push(url);
+    urls.push(/^https?:\/\/$/.test(url) ? text : url);
   }
   return urls;
 }
