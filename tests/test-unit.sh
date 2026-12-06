@@ -149,7 +149,7 @@ assert "server.json schema is valid" "[ '$SERVER_JSON_VALID' = 'valid' ]"
 
 log_subsection "CLI Flags"
 CLI_VERSION=$(node dist/cli.js --version 2>&1)
-assert "CLI --version outputs correct version" "echo '$CLI_VERSION' | grep -q '$PKG_VERSION'"
+assert "CLI --version outputs correct version" "[ '$CLI_VERSION' = 'Reddit MCP Buddy v$PKG_VERSION' ]"
 
 CLI_HELP=$(node dist/cli.js --help 2>&1)
 assert "CLI --help shows usage info" "echo \"$CLI_HELP\" | grep -q 'reddit-mcp-buddy'"
@@ -2470,6 +2470,7 @@ assert "Security: HTTP body limit counts bytes, upstream error text is capped" "
 assert "find_subreddits: two requests, name check, NSFW filter, odd responses, cache, and the credentials error" "node tests/find-subreddits-unit.mjs"
 assert "NSFW setting: ask, never and always across browse, search, subreddit discovery, post details and user analysis" "node tests/nsfw-unit.mjs"
 assert "get_post_details text length: default cuts with markers, raised limits, code-point cut, null body, full-text links, bounds" "node tests/post-text-length-unit.mjs"
+assert "Desktop bundle check: a good bundle starts; wrong versions, missing dependency, bad launch args, undeclared settings and a silent server fail" "node tests/verify-mcpb-unit.mjs"
 assert "Share links: reddit.com/r/<sub>/s/<code> resolved by one redirect read, host and path checks, cache, rate limit" "node tests/share-link-unit.mjs"
 
 # ═══════════════════════════════════════════════════════════════════════════════

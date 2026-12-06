@@ -3,6 +3,9 @@
 # Build script for creating Claude Desktop Extension (.mcpb file)
 # Creates a clean 5.3MB bundle with manifest.json at root level
 
+# Stop at the first failed step: a failed npm ci must not still produce a bundle without its dependencies.
+set -eu
+
 # Check if script is being run from repository root
 if [ ! -f "package.json" ] || [ ! -d "src" ] || [ ! -f "manifest.json" ]; then
     echo "❌ Error: This script must be run from the repository root!"
