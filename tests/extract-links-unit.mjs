@@ -94,6 +94,12 @@ const cases = [
   ['<https://one.example/a>,<https://two.example/b,<https://three.example/c>', ['https://one.example/a', 'https://three.example/c']],
   ['[slow requests](<https://logs.example/search?q=latency\\<100>)', ['https://logs.example/search?q=latency\\<100']],
   ['[range](<https://e.example/?q=1\\<x\\<10>)', ['https://e.example/?q=1\\<x\\<10']],
+  // an unfinished <url fragment> survives as main finds it on its own, and adds nothing after a valid <url>
+  ['<https://files.example/Release Notes.pdf>', ['https://files.example/Release']],
+  ['<https://docs.example/guide>,<https://files.example/Release Notes.pdf>', ['https://docs.example/guide']],
+  ['<https://docs.example/guide>,<https://', ['https://docs.example/guide']],
+  ['<https://one.example/a>,<https://>,<https://three.example/c>', ['https://one.example/a', 'https://three.example/c']],
+  ['<https://one.example/a>,<http://>.', ['https://one.example/a']],
   // an escaped '<' is text, not the start of <url>
   ['\\<https://logs.example/?q=\\>500\\>', ['https://logs.example/?q=\\>500\\>']],
   ['``GET `https://logs.example/?q=`level`&limit=10 HTTP/1.1``', ['https://logs.example/?q=`level`&limit=10']],

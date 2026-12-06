@@ -318,8 +318,9 @@ export function extractUrls(body: string): string[] {
       // No ')' in the run: a space ended the destination before its title, so the run is the destination.
       if (end >= 0) url = url.slice(0, end);
     } else if (body[at - 1] === '<' && !escaped(body, at - 1) && !url.includes('>')) {
-      // <url with a space…>: the scan stopped inside the brackets, so nothing here is sentence punctuation.
-      urls.push(text);
+      // <url with a space…>: the scan stopped inside the brackets, so nothing here is sentence punctuation. A
+      // chained candidate is not one of main's runs, so an unfinished one adds nothing.
+      if (!chained) urls.push(text);
       continue;
     } else if (body[at - 1] === '<' && !escaped(body, at - 1)) {
       // [text](<url>) is a link destination, where escapes count; a standalone <url> is an autolink, where
@@ -352,7 +353,8 @@ export function extractUrls(body: string): string[] {
       }
       if (!maybeCode) url = trimTrailing(url);
     }
-    urls.push(/^https?:\/\/$/.test(url) ? text : url);
+    if (!/^https?:\/\/$/.test(url)) urls.push(url);
+    else if (!chained) urls.push(text);
   }
   return urls;
 }
