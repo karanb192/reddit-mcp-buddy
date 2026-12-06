@@ -255,6 +255,17 @@ function linkTextEnd(url: string): number {
   return -1;
 }
 
+/** Whether "](" comes right before position i, past the spaces and one line break a destination allows. */
+function opensDestination(body: string, i: number): boolean {
+  let k = i;
+  while (k > 0 && (body[k - 1] === ' ' || body[k - 1] === '\t')) k--;
+  if (k > 0 && body[k - 1] === '\n') {
+    k--;
+    while (k > 0 && (body[k - 1] === ' ' || body[k - 1] === '\t')) k--;
+  }
+  return k >= 2 && body[k - 2] === ']' && body[k - 1] === '(';
+}
+
 /**
  * The URLs in a comment: every run main's scan finds (http:// or https:// up to whitespace), cut only where
  * Markdown or a sentence added characters to it. A Markdown link [text](url) gives its destination without
@@ -273,22 +284,16 @@ export function extractUrls(body: string): string[] {
   if (pending.length === 0) return urls;
   while (pending.length) {
     const { text, at } = pending.shift()!;
-    const runEndsAtSpace = at + text.length === body.length || /\s/.test(body[at + text.length]);
-    // What precedes the URL, past the spaces and at most one line break a Markdown destination allows.
-    let k = at;
-    while (k > 0 && (body[k - 1] === ' ' || body[k - 1] === '\t')) k--;
-    if (k > 0 && body[k - 1] === '\n') {
-      k--;
-      while (k > 0 && (body[k - 1] === ' ' || body[k - 1] === '\t')) k--;
-    }
-    const destination = body.slice(Math.max(0, k - 2), k) === '](';
+    const destination = opensDestination(body, at);
     let url = text;
     // `https://x`: backticks right before the URL, not escaped, wrap it as code; it ends at the same run.
     let ticks = 0;
     while (at - ticks > 0 && body[at - ticks - 1] === '`') ticks++;
     let slashes = 0;
     while (at - ticks - slashes > 0 && body[at - ticks - slashes - 1] === '\\') slashes++;
-    const wrap = ticks > 0 && slashes % 2 === 0 ? new RegExp(`(?<!\`)\`{${ticks}}(?!\`)`).exec(url) : null;
+    let wrap = ticks > 0 && slashes % 2 === 0 ? new RegExp(`(?<!\`)\`{${ticks}}(?!\`)`).exec(url) : null;
+    // Only a run followed by nothing but punctuation closes the wrapper; with URL text after it, it is data.
+    if (wrap && !/^[?!.,:;*'")\]]*$/.test(url.slice(wrap.index + ticks))) wrap = null;
     // Any other backtick earlier on the line may open code around the URL, and code is literal: keep the run.
     const lineStart = body.lastIndexOf('\n', at - 1) + 1;
     const maybeCode = !wrap && body.slice(lineStart, at).includes('`');
@@ -298,9 +303,11 @@ export function extractUrls(body: string): string[] {
       const end = closerAt(url, ')', '(');
       // No ')' in the run: a space ended the destination before its title, so the run is the destination.
       if (end >= 0) url = url.slice(0, end);
-      else if (!runEndsAtSpace && !maybeCode) url = trimTrailing(url);
-    } else if (body[at - 1] === '<' && closerAt(url, '>') >= 0) {
-      url = url.slice(0, closerAt(url, '>'));
+    } else if (body[at - 1] === '<' && url.includes('>')) {
+      // [text](<url>) is a link destination, where escapes count; a standalone <url> is an autolink, where
+      // CommonMark ignores them, so it ends at the first '>'.
+      const close = opensDestination(body, at - 1) ? closerAt(url, '>') : url.indexOf('>');
+      if (close >= 0) url = url.slice(0, close);
     } else {
       const label = linkTextEnd(url);
       if (label >= 0) {

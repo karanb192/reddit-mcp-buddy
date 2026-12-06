@@ -70,7 +70,14 @@ const cases = [
   ['[docs]( https://example.com/a_)', ['https://example.com/a_']],
   // escaped characters never end a link
   ['[manual](https://docs.example/part\\)2.pdf)', ['https://docs.example/part\\)2.pdf']],
-  ['<https://docs.example/a\\>b>', ['https://docs.example/a\\>b']],
+  // a standalone <url> ignores escapes and ends at its first '>'; in [text](<url>) escapes count
+  ['<https://docs.example/a\\>b>', ['https://docs.example/a\\']],
+  ['<https://logs.example/?q=\\>>', ['https://logs.example/?q=\\']],
+  ['[t](<https://docs.example/a\\>b>)', ['https://docs.example/a\\>b']],
+  ['[t](' + ' '.repeat(70) + '<https://docs.example/a\\>b>)', ['https://docs.example/a\\>b']],
+  // backticks with URL text after them are data, not a closing wrapper
+  ['``GET `https://logs.example/?q=`level`&limit=10 HTTP/1.1``', ['https://logs.example/?q=`level`&limit=10']],
+  ['`https://api.example/${ids.join(`,`)}/items`', ['https://api.example/${ids.join(`,`)}/items`']],
   // a backtick is dropped only when it closes inline code
   ['https://e.example/?query=`level`', ['https://e.example/?query=`level`']],
   // main's scan is case-sensitive: an inner lowercase URL is its own run
