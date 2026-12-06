@@ -149,7 +149,7 @@ Get a post and its comments.
   - Profile posts: reddit.com/user/name/comments/id or reddit.com/r/u_name/comments/id
   - reddit.com/r/subreddit/s/code from the Reddit apps' Share button. The first lookup costs one extra request. If Reddit blocks the redirect, pass the full post URL or post ID.
   - URLs with query params (?utm_source=...) or fragments (#comment)
-- Comments: 20 by default, up to 500
+- Comments: by default requests up to 20 comments from Reddit (comment_limit, up to 500) and returns up to 5 top-level threads (max_top_comments, up to 20), each up to 3 levels deep (comment_depth, up to 10)
 - Post text: first 1000 characters by default (max_content_chars, up to 40000 for the whole post); content_truncated says when more exists
 - Each comment: first 500 characters by default (max_comment_chars, up to 10000); body_truncated marks cut comments
 - Options: comment sorting, depth, link extraction

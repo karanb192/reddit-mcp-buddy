@@ -45,7 +45,7 @@
     },
     {
       "name": "get_post_details",
-      "description": "Get a post and its top comments, with comment sorting and depth control"
+      "description": "Get a post and its first comments with their replies, in the sort order you choose"
     },
     {
       "name": "user_analysis",
