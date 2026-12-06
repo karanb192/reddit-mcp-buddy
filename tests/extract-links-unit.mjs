@@ -40,8 +40,17 @@ const cases = [
   // a link cannot hold a link: the inner one wins, the outer brackets are text
   ['[outer [inside](https://inside.example)](https://outside.example)', ['https://inside.example', 'https://outside.example']],
   ['[a [b](https://b.example) c](https://c.example) [d](https://d.example)', ['https://b.example', 'https://c.example', 'https://d.example']],
+  ['[outer [inner](https://in.example) see https://also.example ](/r/foo)', ['https://in.example', 'https://also.example']],
+  ['[outer [i](https://in.example)](https://out.example/x!)', ['https://in.example', 'https://out.example/x']],
+  ['[a [b](https://b.example)] [c](https://c.example)', ['https://b.example', 'https://c.example']],
   // escapes inside <destination>
   ['[site](<https://dest.example/a\\>b!>)', ['https://dest.example/a>b!']],
+  // any escaped ASCII punctuation stands for itself
+  ['[docs](https://e.example/search\\?q=x)', ['https://e.example/search?q=x']],
+  ['[docs](<https://e.example/search\\?q=x\\&y=1>)', ['https://e.example/search?q=x&y=1']],
+  ['https://e.example/a\\_b\\?c', ['https://e.example/a_b?c']],
+  // a non-breaking space ends a bare link like any space
+  ['https://e.example/a\u00a0more', ['https://e.example/a']],
   // a destination longer than the scan limit is plain text: the URL in the link text is returned, and so is the
   // long URL, as a bare link or an <autolink>
   ['[https://shown.example](' + LONG + ')', ['https://shown.example', LONG]],
@@ -78,6 +87,9 @@ for (const [input, want] of cases) assert.deepEqual(extractUrls(input), want, JS
   extractUrls('[x](<'.repeat(2000));
   extractUrls('[x](' + ' '.repeat(9990));
   extractUrls('['.repeat(5000) + '[a](https://a.b)'.repeat(300));
+  extractUrls('https://a.b]('.repeat(900));
+  extractUrls('https://a.b[t](https://c.d)'.repeat(400));
+  extractUrls('https://a.b' + 'x'.repeat(9000) + '[t](https://c.d)');
   assert.ok(Date.now() - t < 500, 'linear enough on 10000-character comments');
 }
 

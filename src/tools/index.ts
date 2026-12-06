@@ -234,8 +234,10 @@ function trimBareUrl(url: string): string {
 }
 
 const MAX_DESTINATION = 4096;
+const BARE_LINK_STOP = new Set(['<', '>', '`']);
 
-const unescapeMarkdown = (url: string) => url.replace(/\\([\\`*_{}\[\]()#+\-.!~|"'<>])/g, '$1');
+// CommonMark: a backslash before any ASCII punctuation character stands for that character.
+const unescapeMarkdown = (url: string) => url.replace(/\\([!-/:-@[-`{-~])/g, '$1');
 
 /** Index after the spaces and tabs (and at most one line break) starting at i, stopping at limit. */
 function skipSpace(text: string, i: number, limit: number): number {
@@ -307,8 +309,8 @@ function markdownLinks(text: string): Array<{ start: number; end: number; url: s
     if (c === '[') { openers.push(i); continue; }
     if (c !== ']' || openers.length === 0) continue;
     const start = openers.pop()!;
-    if (openers.length < activeFrom) activeFrom = openers.length;
     const active = openers.length >= activeFrom;
+    if (!active) activeFrom = openers.length;
     const link = active && text[i + 1] === '(' ? readDestination(text, i + 1) : null;
     if (!link) continue;
     links.push({ start, end: link.end, url: link.url });
@@ -338,7 +340,6 @@ export function extractUrls(body: string): string[] {
   const links = markdownLinks(text);
   const urls: string[] = [];
   const start = /https?:\/\//gi;
-  const rest = /[^\s<>`]+/y;
   let next = 0;
   let m: RegExpExecArray | null;
   while ((m = start.exec(text)) !== null) {
@@ -351,14 +352,14 @@ export function extractUrls(body: string): string[] {
       start.lastIndex = links[next].end;
       continue;
     }
-    rest.lastIndex = from;
-    let raw = rest.exec(text)![0];
-    // A bare link ends where a Markdown link begins (https://a.com[t](https://b.com)), and at "](" when the
-    // text of an unfinished link is a URL ([https://a.com](unfinished).
-    if (next < links.length && links[next].start < from + raw.length) raw = raw.slice(0, links[next].start - from);
-    const label = raw.indexOf('](');
-    if (label >= 0) raw = raw.slice(0, label);
-    start.lastIndex = from + raw.length;
+    // A bare link ends at whitespace, < > or `, where a Markdown link begins (https://a.com[t](https://b.com)),
+    // and at "](" when the text of an unfinished link is a URL ([https://a.com](unfinished). Each character is
+    // read once.
+    const bound = next < links.length ? links[next].start : text.length;
+    let to = from;
+    while (to < bound && !BARE_LINK_STOP.has(text[to]) && !/\s/.test(text[to]) && !(text[to] === ']' && text[to + 1] === '(')) to++;
+    const raw = text.slice(from, to);
+    start.lastIndex = to;
     const explicit = text[from - 1] === '<' && text[from + raw.length] === '>';
     const url = explicit ? unescapeMarkdown(raw) : trimBareUrl(unescapeMarkdown(raw));
     if (isWebUrl(url)) urls.push(url);
