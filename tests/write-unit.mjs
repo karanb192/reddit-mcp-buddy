@@ -423,13 +423,16 @@ const confirm = { elicit: async () => 'confirmed' };
   t('C8 neither body nor link is self (empty self post)', kindOf({}) === 'self');
   t('C9 link only is link', kindOf({ link_url: 'https://x.com' }) === 'link');
   t('C10 link plus body is a named error', kindOf({ link_url: 'https://x.com', body_markdown: 'b' }).includes('link posts carry no body'));
-  // Any way of naming a release: 1.3.0, v2, version 2, release 3.
-  const VERSION_PROMISE = /\d+\.\d+|\bv\d+\b|\b(?:version|release)\s+\d+/i;
-  for (const promise of ['until v1.3.0', 'in v2', 'from version 2', 'after 2.0', 'in release 3']) t(`C10a version pattern catches "${promise}"`, VERSION_PROMISE.test(promise));
-  t('C10b no media text promises a version', [
+  // The exact approved wording: any new promise (a version, a date, "soon") fails here.
+  t('C10b media messages are the approved wording', JSON.stringify([
     kindOf({ media: [] }), kindOf({ poster_path: '/x.png' }),
     createPostSchema.shape.media.description, createPostSchema.shape.poster_path.description,
-  ].join(' ').match(VERSION_PROMISE) === null);
+  ]) === JSON.stringify([
+    'err:media posts are not supported by this tool; post text or a link, or add the media on Reddit yourself.',
+    'err:poster_path is not supported: this tool cannot make video posts.',
+    'Not supported: media posts cannot be made with this tool',
+    'Not supported: video posts cannot be made with this tool',
+  ]));
   t('C11 media is refused by name', kindOf({ media: [] }).includes('media posts are not supported'));
   t('C12 media wins over combo errors (media error first)', kindOf({ media: [{}], link_url: 'https://x.com', body_markdown: 'b' }).includes('media posts are not supported'));
   t('C13 poster_path is refused by name', kindOf({ poster_path: '/x.png' }).includes('cannot make video posts') && kindOf({ poster_path: '/x.png', body_markdown: 'b' }).includes('cannot make video posts'));
