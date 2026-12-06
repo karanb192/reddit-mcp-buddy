@@ -423,6 +423,10 @@ const confirm = { elicit: async () => 'confirmed' };
   t('C8 neither body nor link is self (empty self post)', kindOf({}) === 'self');
   t('C9 link only is link', kindOf({ link_url: 'https://x.com' }) === 'link');
   t('C10 link plus body is a named error', kindOf({ link_url: 'https://x.com', body_markdown: 'b' }).includes('link posts carry no body'));
+  t('C10b no media text promises a version', ![
+    kindOf({ media: [] }), kindOf({ poster_path: '/x.png' }),
+    createPostSchema.shape.media.description, createPostSchema.shape.poster_path.description,
+  ].join(' ').includes('v1.'));
   t('C11 media is refused by name', kindOf({ media: [] }).includes('media posts are not supported'));
   t('C12 media wins over combo errors (media error first)', kindOf({ media: [{}], link_url: 'https://x.com', body_markdown: 'b' }).includes('media posts are not supported'));
   t('C13 poster_path is refused by name', kindOf({ poster_path: '/x.png' }).includes('cannot make video posts') && kindOf({ poster_path: '/x.png', body_markdown: 'b' }).includes('cannot make video posts'));
