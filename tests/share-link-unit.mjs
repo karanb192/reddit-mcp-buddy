@@ -15,6 +15,7 @@ for (const yes of [
   'https://old.reddit.com/r/a_b/s/Abc123?utm_source=share#x',
   'http://m.reddit.com/r/ClaudeAI/s/xyz',
   'reddit.com/r/test/s/code1',
+  'https://www.reddit.com/r/u_some-name/s/Abc123',
 ]) assert.ok(matchShareLink(yes), yes);
 for (const no of [
   'https://www.reddit.com/r/sideloaded/comments/1xui0fr/title/',
@@ -97,6 +98,26 @@ assert.equal(requests.length, 1, 'the original spelling stays cached');
   const { api: a } = makeApi();
   mockFetch(() => redirect('/r/sideloaded/comments/1xui0fr/t/', 307));
   assert.equal(await a.resolveShareLink(LINK), 'https://www.reddit.com/r/sideloaded/comments/1xui0fr/t/');
+}
+
+// a profile post: the share link and its target can carry a hyphenated name
+{
+  const { api: a } = makeApi();
+  const asked = [];
+  a.getPost = async (id) => {
+    asked.push(id);
+    return [
+      { kind: 'Listing', data: { children: [{ kind: 't3', data: { id: '1abc', title: 'T', author: 'some-name', subreddit: 'u_some-name', score: 1, num_comments: 0, created_utc: 1, url: 'u', permalink: '/r/u_some-name/comments/1abc/t/', is_self: true, over_18: false, selftext: 'x' } }] } },
+      { kind: 'Listing', data: { children: [] } },
+    ];
+  };
+  const tools = new RedditTools(a);
+  const args = { comment_limit: 20, comment_sort: 'best', comment_depth: 3, extract_links: false, max_top_comments: 5 };
+  mockFetch(() => redirect('https://www.reddit.com/r/u_some-name/comments/1abc/t/'));
+  await tools.getPostDetails({ url: 'https://www.reddit.com/r/u_some-name/s/Abc123', ...args });
+  mockFetch(() => redirect('https://www.reddit.com/user/some-name/comments/1abc/t/'));
+  await tools.getPostDetails({ url: 'https://www.reddit.com/r/u_some-name/s/Other1', ...args });
+  assert.deepEqual(asked, ['u_some-name_1abc', 'u_some-name_1abc']);
 }
 
 const failures = [

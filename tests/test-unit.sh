@@ -613,6 +613,11 @@ URL_PARSER_RESULT=$(node --input-type=module -e "
   // No-participation (NEW)
   tests.push(parse('https://np.reddit.com/r/news/comments/ghi789/title') === 'news_ghi789');
 
+  // Profile posts: u_ names can hold hyphens, and /user/<name>/ is the same post
+  tests.push(parse('https://www.reddit.com/r/u_some-name/comments/abc123/title/') === 'u_some-name_abc123');
+  tests.push(parse('https://www.reddit.com/user/some-name/comments/abc123/title/') === 'u_some-name_abc123');
+  tests.push(parse('https://www.reddit.com/u/spez/comments/abc123') === 'u_spez_abc123');
+
   // Mobile (NEW)
   tests.push(parse('https://m.reddit.com/r/AskReddit/comments/jkl012/title') === 'AskReddit_jkl012');
 

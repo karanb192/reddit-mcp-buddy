@@ -3,7 +3,7 @@
  */
 
 import { z } from 'zod';
-import { RedditAPI, RSS_UNKNOWN_SCORE, LoggedOutAccessEndedError, CredentialsRequiredError, matchShareLink } from '../services/reddit-api.js';
+import { RedditAPI, RSS_UNKNOWN_SCORE, LoggedOutAccessEndedError, CredentialsRequiredError, matchShareLink, SUBREDDIT_IN_PATH, USERNAME_IN_PATH } from '../services/reddit-api.js';
 import { ContentProcessor } from '../services/content-processor.js';
 import { RedditListing, RedditPost } from '../types/reddit.types.js';
 import { NsfwMode, resolveIncludeNsfw, hidesNsfw, lockedOut, nsfwHint, nsfwHiddenNote, NSFW_NEVER_MESSAGE, INCLUDE_NSFW_DESCRIPTION } from '../core/nsfw.js';
@@ -986,11 +986,19 @@ export class RedditTools {
 
     // Standard Reddit URL pattern (handles www, old, np, m, or no subdomain)
     // Matches: reddit.com, www.reddit.com, old.reddit.com, np.reddit.com, m.reddit.com
-    const standardMatch = cleanUrl.match(
-      /(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/(\w+)\/comments\/(\w+)/i
-    );
+    const standardMatch = cleanUrl.match(new RegExp(
+      String.raw`(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/(${SUBREDDIT_IN_PATH})\/comments\/(\w+)`, 'i'
+    ));
     if (standardMatch) {
       return `${standardMatch[1]}_${standardMatch[2]}`;
+    }
+
+    // Profile post: reddit.com/user/<name>/comments/id is the same post as /r/u_<name>/comments/id
+    const profileMatch = cleanUrl.match(new RegExp(
+      String.raw`(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/(?:user|u)\/(${USERNAME_IN_PATH})\/comments\/(\w+)`, 'i'
+    ));
+    if (profileMatch) {
+      return `u_${profileMatch[1]}_${profileMatch[2]}`;
     }
 
     // Short URL pattern: redd.it/postid
@@ -1021,7 +1029,7 @@ export class RedditTools {
 
     throw new Error(
       'Invalid Reddit URL format. Supported formats: ' +
-      'reddit.com/r/subreddit/comments/id, reddit.com/r/subreddit/s/code (share links), old.reddit.com/..., np.reddit.com/..., redd.it/id'
+      'reddit.com/r/subreddit/comments/id, reddit.com/user/name/comments/id (profile posts), reddit.com/r/subreddit/s/code (share links), old.reddit.com/..., np.reddit.com/..., redd.it/id'
     );
   }
 }

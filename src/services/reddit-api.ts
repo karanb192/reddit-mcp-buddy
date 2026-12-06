@@ -138,9 +138,21 @@ const RSS_ENDING_NOTE =
   ' If every subreddit fails this way, Reddit may already have ended logged-out RSS access ' +
   '(announced for 2026-11-13); this server then needs ' + CREDENTIALS_NEEDED;
 
+/** A subreddit name in a reddit.com path. Profile subreddits (u_<username>) can contain hyphens, like usernames. */
+export const SUBREDDIT_IN_PATH = String.raw`u_[A-Za-z0-9_-]{3,20}|\w+`;
+/** A username in a /user/<name>/ or /u/<name>/ path. */
+export const USERNAME_IN_PATH = String.raw`[A-Za-z0-9_-]{3,20}`;
+
+const SHARE_LINK_RE = new RegExp(
+  String.raw`^(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/(${SUBREDDIT_IN_PATH})\/s\/(\w+)\/?$`, 'i'
+);
+const POST_PATH_RE = new RegExp(
+  String.raw`^\/(?:r\/(?:${SUBREDDIT_IN_PATH})|user\/${USERNAME_IN_PATH})\/comments\/[a-z0-9]+(?:\/|$)`, 'i'
+);
+
 export function matchShareLink(url: string): RegExpMatchArray | null {
   const path = url.trim().split(/[?#]/, 1)[0];
-  return path.match(/^(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/(\w+)\/s\/(\w+)\/?$/i);
+  return path.match(SHARE_LINK_RE);
 }
 
 export class RedditAPI {
@@ -559,7 +571,7 @@ export class RedditAPI {
 
     if (postId.includes('/comments/')) {
       // Full URL format
-      const match = postId.match(/\/r\/(\w+)\/comments\/(\w+)/);
+      const match = postId.match(new RegExp(String.raw`\/r\/(${SUBREDDIT_IN_PATH})\/comments\/(\w+)`));
       if (match) {
         subreddit = match[1];
         id = match[2];
@@ -677,7 +689,7 @@ export class RedditAPI {
       if (target.protocol !== 'https:' || !(host === 'reddit.com' || host.endsWith('.reddit.com'))) {
         throw fail('redirected away from reddit.com');
       }
-      if (!/^\/r\/\w+\/comments\/[a-z0-9]+(?:\/|$)/i.test(target.pathname)) {
+      if (!POST_PATH_RE.test(target.pathname)) {
         throw fail('the link is expired or unknown');
       }
       const resolved = `${target.origin}${target.pathname}`;
