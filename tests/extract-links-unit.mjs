@@ -7,6 +7,9 @@ const cases = [
   ['see https://example.com/a.', ['https://example.com/a']],
   ['https://example.com/a, and more', ['https://example.com/a']],
   ['https://example.com/?q=wow!', ['https://example.com/?q=wow']],
+  // '_' and '~' end real URLs, so they stay
+  ['https://docs.example/x#operator.and_', ['https://docs.example/x#operator.and_']],
+  ['see https://example.org/~', ['https://example.org/~']],
   ['**https://example.com/a**', ['https://example.com/a']],
   ['"https://example.com/a"', ['https://example.com/a']],
   ['`curl https://api.example.com/v1`', ['https://api.example.com/v1']],
@@ -15,6 +18,11 @@ const cases = [
   ['`https://docs.example/x#operator.and_`', ['https://docs.example/x#operator.and_']],
   ['``a ` b`` then https://e.example/?query=`level`', ['https://e.example/?query=`level`']],
   ['\\` then https://e.example/?query=`level`', ['https://e.example/?query=`level`']],
+  ['The drive is `C:\\`. Run `curl https://example.org/~ -I`', ['https://example.org/~']],
+  ['First https://logs.example/?q=a`b then https://docs.example/?q=`level` today', ['https://logs.example/?q=a`b', 'https://docs.example/?q=`level`']],
+  ['[AND](\r\nhttps://docs.python.org/3/library/operator.html#operator.and_ "reference")', ['https://docs.python.org/3/library/operator.html#operator.and_']],
+  ['[AND](\rhttps://docs.python.org/3/library/operator.html#operator.and_ "reference")', ['https://docs.python.org/3/library/operator.html#operator.and_']],
+  ['[https://a.example](https://b.example) https://b.example/guide', ['https://a.example', 'https://b.example', 'https://b.example/guide']],
   // '<' must touch the URL to make it <url>
   ['Open < https://shop.example/?filter=price>50 >', ['https://shop.example/?filter=price>50']],
   // a destination may start after a line break, or after any number of spaces
@@ -87,6 +95,7 @@ const mainRuns = text => text.match(/https?:\/\/[^\s]+/g) || [];
 // Each run main finds is matched, in order, to its own result (a split adds the destination after it).
 for (const text of [...samples, 'https://a.example https://a.example/guide']) {
   const got = extractUrls(text);
+  assert.ok(got.length >= mainRuns(text).length, `${JSON.stringify(text)} returned fewer URLs than main`);
   let k = 0;
   for (const run of mainRuns(text)) {
     while (k < got.length && !run.startsWith(got[k])) k++;

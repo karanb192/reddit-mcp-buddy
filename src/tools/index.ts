@@ -212,8 +212,9 @@ export function cutText(text: string, max: number): string {
   return text.slice(0, units);
 }
 
-// GitHub Flavored Markdown leaves these out of a link when they end it.
-const TRAILING_PUNCTUATION = `?!.,:*_~'"`;
+// Sentence and emphasis punctuation that GitHub Flavored Markdown leaves out of a link when it ends one. GFM
+// also drops '_' and '~', but URLs end in those (#operator.and_, /~user), so they stay.
+const TRAILING_PUNCTUATION = `?!.,:*'"`;
 
 /** Drops trailing punctuation and a closing ')' or ']' the link did not open, as GFM does for a bare link. */
 function trimTrailing(url: string): string {
@@ -255,52 +256,18 @@ function linkTextEnd(url: string): number {
 }
 
 /**
- * Inline code spans, as CommonMark finds them: a run of backticks not escaped by a backslash opens a span that
- * the next run of the same length closes. Returns each span's content start and closing-run start.
- */
-function codeSpans(text: string): Array<{ from: number; close: number }> {
-  const runs: Array<{ at: number; len: number }> = [];
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === '\\' && text[i + 1] === '`') { i++; continue; }
-    if (text[i] !== '`') continue;
-    let j = i;
-    while (text[j] === '`') j++;
-    runs.push({ at: i, len: j - i });
-    i = j - 1;
-  }
-  // Runs of each length in order, so the next run of the same length is found without rescanning.
-  const byLength = new Map<number, number[]>();
-  runs.forEach((run, k) => (byLength.get(run.len) ?? byLength.set(run.len, []).get(run.len)!).push(k));
-  const nextOfLength = new Map<number, number>();
-  const spans = [];
-  for (let k = 0; k < runs.length; k++) {
-    const { at, len } = runs[k];
-    const same = byLength.get(len)!;
-    let p = nextOfLength.get(len) ?? 0;
-    while (p < same.length && same[p] <= k) p++;
-    nextOfLength.set(len, p);
-    if (p >= same.length) continue;
-    const closer = runs[same[p]];
-    spans.push({ from: at + len, close: closer.at });
-    k = same[p]; // runs inside the span are its content
-  }
-  return spans;
-}
-
-/**
  * The URLs in a comment: every run main's scan finds (http:// or https:// up to whitespace), cut only where
  * Markdown or a sentence added characters to it. A Markdown link [text](url) gives its destination without
  * the closing ')' (a destination ended by a space, before a title, is kept whole); <url> ends at its '>'; a URL
- * in link text ends at the ']' that closes it; a URL in inline code is literal and only loses the closing
- * backticks; any other URL drops what
+ * in link text ends at the ']' that closes it; an unpaired backtick at the end (closing inline code) is cut;
+ * any other URL drops what
  * GFM leaves out of a bare link (a full stop, a closing bracket it did not open). Escaped characters never end
  * a link. When a cut would leave only the scheme, the run is kept as found, so every URL main's scan finds is
  * still returned, at most shortened.
  */
 export function extractUrls(body: string): string[] {
   const urls: string[] = [];
-  const spans = codeSpans(body);
-  let span = 0;
+  body = body.replace(/\r\n?/g, '\n');
   const pending: Array<{ text: string; at: number }> = [];
   for (const m of body.matchAll(/https?:\/\/[^\s]+/g)) pending.push({ text: m[0], at: m.index });
   while (pending.length) {
@@ -314,13 +281,10 @@ export function extractUrls(body: string): string[] {
       while (k > 0 && (body[k - 1] === ' ' || body[k - 1] === '\t')) k--;
     }
     const destination = body.slice(Math.max(0, k - 2), k) === '](';
-    while (span < spans.length && spans[span].close <= at) span++;
-    const inCode = span < spans.length && spans[span].from <= at;
     let url = text;
-    if (inCode) {
-      // Code is literal: only the closing backticks are cut.
-      url = url.slice(0, Math.max(0, spans[span].close - at));
-    } else if (destination) {
+    // `https://x`: an unpaired backtick at the end closes inline code; paired ones (?q=`a`) are the URL's own.
+    if (/`$/.test(url) && (url.split('`').length - 1) % 2 === 1) url = url.replace(/`+$/, '');
+    if (destination) {
       const end = closerAt(url, ')', '(');
       // No ')' in the run: a space ended the destination before its title, so the run is the destination.
       if (end >= 0) url = url.slice(0, end);
