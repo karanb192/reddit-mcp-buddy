@@ -28,9 +28,14 @@ try {
   if (!cli.includes(expected)) throw new Error(`cli.js --version printed "${cli.trim()}", expected ${expected}`);
 
   // Launch it the way Claude Desktop does: the manifest's own command, arguments and environment.
-  // Placeholders for settings the user fills in become empty, as when a user leaves them blank.
+  // A setting takes its declared default, or stays empty as when the user leaves it blank. A placeholder
+  // naming a setting the manifest does not declare is a broken manifest.
   const config = manifest.server.mcp_config;
-  const fill = value => value.replaceAll('${__dirname}', dir).replace(/\$\{user_config\.[^}]+\}/g, '');
+  const settings = manifest.user_config || {};
+  const fill = value => value.replaceAll('${__dirname}', dir).replace(/\$\{user_config\.([^}]+)\}/g, (_, key) => {
+    if (!(key in settings)) throw new Error(`manifest.json uses \${user_config.${key}}, which user_config does not declare`);
+    return settings[key].default === undefined ? '' : String(settings[key].default);
+  });
   const command = config.command === 'node' ? process.execPath : config.command;
   const args = (config.args || []).map(fill);
   const serverEnv = { ...env, ...Object.fromEntries(Object.entries(config.env || {}).map(([k, v]) => [k, fill(v)])) };
