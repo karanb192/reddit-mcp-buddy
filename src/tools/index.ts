@@ -289,11 +289,13 @@ function opensDestination(body: string, i: number): boolean {
 export function extractUrls(body: string): string[] {
   const urls: string[] = [];
   body = body.replace(/\r\n?/g, '\n');
-  const pending: Array<{ text: string; at: number }> = [];
+  // chained: a <url> found after another one's '>' inside the same run, which may be dropped if invalid since the
+  // first URL already stands for main's run.
+  const pending: Array<{ text: string; at: number; chained?: boolean }> = [];
   for (const m of body.matchAll(/https?:\/\/[^\s]+/g)) pending.push({ text: m[0], at: m.index });
   if (pending.length === 0) return urls;
   while (pending.length) {
-    const { text, at } = pending.shift()!;
+    const { text, at, chained } = pending.shift()!;
     const destination = opensDestination(body, at);
     let url = text;
     // `https://x`: backticks right before the URL, not escaped, wrap it as code; it ends at the same run.
@@ -322,15 +324,22 @@ export function extractUrls(body: string): string[] {
     } else if (body[at - 1] === '<' && !escaped(body, at - 1)) {
       // [text](<url>) is a link destination, where escapes count; a standalone <url> is an autolink, where
       // CommonMark ignores them, so it ends at the first '>'. A '<' before that closer means this is no <url>.
-      const close = opensDestination(body, at - 1) ? closerAt(url, '>') : url.indexOf('>');
-      if (close < 0 || url.slice(0, close).includes('<')) {
-        urls.push(text);
+      const inDestination = opensDestination(body, at - 1);
+      const close = inDestination ? closerAt(url, '>') : url.indexOf('>');
+      // A '<' before the closer (unescaped, in a destination; any, in an autolink) means this is no <url>.
+      const opener = inDestination ? closerAt(url, '<') : url.indexOf('<');
+      const valid = close >= 0 && (opener < 0 || opener > close);
+      // <https://a>,<https://b>: the rest of the run may hold more autolinks; escaped ones are text.
+      const from = valid ? close + 1 : 0;
+      const nextAutolink = /<https?:\/\//g;
+      nextAutolink.lastIndex = from;
+      let next: RegExpExecArray | null;
+      while ((next = nextAutolink.exec(url)) !== null && escaped(body, at + next.index)) { /* skip \< */ }
+      if (next && (valid || chained)) pending.unshift({ text: url.slice(next.index + 1), at: at + next.index + 1, chained: true });
+      if (!valid) {
+        if (!chained) urls.push(text);
         continue;
       }
-      // <https://a>,<https://b>: the rest of the run may hold more autolinks.
-      const rest = url.slice(close + 1);
-      const next = rest.search(/<https?:\/\//);
-      if (next >= 0) pending.unshift({ text: rest.slice(next + 1), at: at + close + 1 + next + 1 });
       url = url.slice(0, close);
     } else {
       const label = linkTextEnd(url);

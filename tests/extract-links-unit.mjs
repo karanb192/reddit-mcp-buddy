@@ -90,6 +90,10 @@ const cases = [
   ['<https://docs.example/a>,<https://docs.example/b>', ['https://docs.example/a', 'https://docs.example/b']],
   ['देखें `https://docs.example/guide`।', ['https://docs.example/guide']],
   ['هل `https://docs.example/guide`؟', ['https://docs.example/guide']],
+  ['<https://one.example/a>,\\<https://two.example/b>,<https://three.example/c>', ['https://one.example/a', 'https://three.example/c']],
+  ['<https://one.example/a>,<https://two.example/b,<https://three.example/c>', ['https://one.example/a', 'https://three.example/c']],
+  ['[slow requests](<https://logs.example/search?q=latency\\<100>)', ['https://logs.example/search?q=latency\\<100']],
+  ['[range](<https://e.example/?q=1\\<x\\<10>)', ['https://e.example/?q=1\\<x\\<10']],
   // an escaped '<' is text, not the start of <url>
   ['\\<https://logs.example/?q=\\>500\\>', ['https://logs.example/?q=\\>500\\>']],
   ['``GET `https://logs.example/?q=`level`&limit=10 HTTP/1.1``', ['https://logs.example/?q=`level`&limit=10']],
@@ -147,6 +151,8 @@ for (const text of [...samples, 'https://a.example https://a.example/guide']) {
   extractUrls('[https://a.b](https://a.b)'.repeat(380));
   extractUrls('https://a.b/' + '['.repeat(5000) + '](https://c.d)'.repeat(300));
   extractUrls('https://a.b](' .repeat(900));
+  const chain = Array.from({ length: 400 }, (_, n) => `<https://l${n}.example/p>`);
+  assert.deepEqual(extractUrls(chain.join(',')), chain.map(c => c.slice(1, -1)), 'a long chain of <url> keeps order and count');
   assert.ok(Date.now() - t < 500, 'fast on 10000-character comments');
 }
 
