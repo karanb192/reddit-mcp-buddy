@@ -259,8 +259,8 @@ function linkTextEnd(url: string): number {
  * The URLs in a comment: every run main's scan finds (http:// or https:// up to whitespace), cut only where
  * Markdown or a sentence added characters to it. A Markdown link [text](url) gives its destination without
  * the closing ')' (a destination ended by a space, before a title, is kept whole); <url> ends at its '>'; a URL
- * in link text ends at the ']' that closes it; a URL inside inline code (backtick runs outside URLs, matched by
- * length on the line) ends where the code closes and is otherwise kept literal; any other URL drops what
+ * in link text ends at the ']' that closes it; `https://x` ends at its closing backticks; after any other backtick on
+ * the line the URL may be code, which is literal, so its punctuation is kept; any other URL drops what
  * GFM leaves out of a bare link (a full stop, a closing bracket it did not open). Escaped characters never end
  * a link. When a cut would leave only the scheme, the run is kept as found, so every URL main's scan finds is
  * still returned, at most shortened.
@@ -270,35 +270,7 @@ export function extractUrls(body: string): string[] {
   body = body.replace(/\r\n?/g, '\n');
   const pending: Array<{ text: string; at: number }> = [];
   for (const m of body.matchAll(/https?:\/\/[^\s]+/g)) pending.push({ text: m[0], at: m.index });
-  // Inline code on each line: a run of backticks outside any URL, not escaped, opens code that the next run of
-  // the same length on the line closes (CommonMark matches runs by length), wherever that run is. codeEnd[i] is where the code
-  // holding position i closes, or -1.
-  const inUrl = new Uint8Array(body.length);
-  for (const { text, at } of pending) inUrl.fill(1, at, at + text.length);
-  const codeEnd = new Int32Array(body.length).fill(-1);
-  for (let lineStart = 0; lineStart < body.length;) {
-    const lineEnd = body.indexOf('\n', lineStart) === -1 ? body.length : body.indexOf('\n', lineStart);
-    const runs: Array<{ at: number; len: number; opens: boolean }> = [];
-    for (let i = lineStart; i < lineEnd; i++) {
-      if (body[i] !== '`') continue;
-      let j = i;
-      while (j < lineEnd && body[j] === '`') j++;
-      // A run can close code anywhere, but opens it only outside a URL and when no backslash escapes it.
-      runs.push({ at: i, len: j - i, opens: !inUrl[i] && body[i - 1] !== '\\' });
-      i = j - 1;
-    }
-    const nextOfLength = new Map<number, number>();
-    for (let k = 0; k < runs.length; k++) {
-      if (!runs[k].opens) continue;
-      let p = nextOfLength.get(runs[k].len) ?? k + 1;
-      while (p < runs.length && (p <= k || runs[p].len !== runs[k].len)) p++;
-      nextOfLength.set(runs[k].len, p);
-      if (p >= runs.length) continue;
-      codeEnd.fill(runs[p].at, runs[k].at + runs[k].len, runs[p].at);
-      k = p;
-    }
-    lineStart = lineEnd + 1;
-  }
+  if (pending.length === 0) return urls;
   while (pending.length) {
     const { text, at } = pending.shift()!;
     const runEndsAtSpace = at + text.length === body.length || /\s/.test(body[at + text.length]);
@@ -311,14 +283,22 @@ export function extractUrls(body: string): string[] {
     }
     const destination = body.slice(Math.max(0, k - 2), k) === '](';
     let url = text;
-    if (codeEnd[at] >= 0) {
-      // Inside inline code: code is literal, so the only cut is where the code closes.
-      url = url.slice(0, Math.max(0, codeEnd[at] - at));
+    // `https://x`: backticks right before the URL, not escaped, wrap it as code; it ends at the same run.
+    let ticks = 0;
+    while (at - ticks > 0 && body[at - ticks - 1] === '`') ticks++;
+    let slashes = 0;
+    while (at - ticks - slashes > 0 && body[at - ticks - slashes - 1] === '\\') slashes++;
+    const wrap = ticks > 0 && slashes % 2 === 0 ? new RegExp(`(?<!\`)\`{${ticks}}(?!\`)`).exec(url) : null;
+    // Any other backtick earlier on the line may open code around the URL, and code is literal: keep the run.
+    const lineStart = body.lastIndexOf('\n', at - 1) + 1;
+    const maybeCode = !wrap && body.slice(lineStart, at).includes('`');
+    if (wrap) {
+      url = url.slice(0, wrap.index);
     } else if (destination) {
       const end = closerAt(url, ')', '(');
       // No ')' in the run: a space ended the destination before its title, so the run is the destination.
       if (end >= 0) url = url.slice(0, end);
-      else if (!runEndsAtSpace) url = trimTrailing(url);
+      else if (!runEndsAtSpace && !maybeCode) url = trimTrailing(url);
     } else if (body[at - 1] === '<' && closerAt(url, '>') >= 0) {
       url = url.slice(0, closerAt(url, '>'));
     } else {
@@ -330,7 +310,7 @@ export function extractUrls(body: string): string[] {
         if (next >= 0) pending.unshift({ text: rest.slice(next), at: at + label + 2 + next });
         url = url.slice(0, label);
       }
-      url = trimTrailing(url);
+      if (!maybeCode) url = trimTrailing(url);
     }
     urls.push(/^https?:\/\/$/.test(url) ? text : url);
   }

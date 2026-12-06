@@ -12,7 +12,8 @@ const cases = [
   ['see https://example.org/~', ['https://example.org/~']],
   ['**https://example.com/a**', ['https://example.com/a']],
   ['"https://example.com/a"', ['https://example.com/a']],
-  ['`curl https://api.example.com/v1`', ['https://api.example.com/v1']],
+  // after another backtick on the line the URL may be code, so it is kept exactly as main finds it
+  ['`curl https://api.example.com/v1`', ['https://api.example.com/v1`']],
   // inline code is literal: only its closing backticks are cut
   ['`curl https://example.org/~ -I`', ['https://example.org/~']],
   ['`https://docs.example/x#operator.and_`', ['https://docs.example/x#operator.and_']],
@@ -23,7 +24,12 @@ const cases = [
   // a backtick is formatting only when an earlier one on the line opens inline code; code is literal
   ['https://search.example/?q=` and https://search.example/?q=', ['https://search.example/?q=`', 'https://search.example/?q=']],
   ['`curl https://en.wikipedia.org/wiki/Help! -I`', ['https://en.wikipedia.org/wiki/Help!']],
-  ['`ls https://cdn.example/?prefix=build*`', ['https://cdn.example/?prefix=build*']],
+  ['`ls https://cdn.example/?prefix=build* -l`', ['https://cdn.example/?prefix=build*']],
+  ['`ls https://cdn.example/?prefix=build*`', ['https://cdn.example/?prefix=build*`']],
+  ['Compare https://docs.example/?q= with <HTTPS://logs.example/a`b> then https://docs.example/?q=`level` here', ['https://docs.example/?q=', 'https://docs.example/?q=`level`']],
+  ['See <https://docs.example/>:`curl https://en.wikipedia.org/wiki/Help! -I`', ['https://docs.example/', 'https://en.wikipedia.org/wiki/Help!']],
+  ['\\\\`curl https://en.wikipedia.org/wiki/Help! -I`', ['https://en.wikipedia.org/wiki/Help!']],
+  ['\\`https://e.example/a`', ['https://e.example/a`']],
   ['Open `https://docs.example/guide`.', ['https://docs.example/guide']],
   ['(see `https://docs.example/guide`)', ['https://docs.example/guide']],
   ['[t](https://e.example/?q=` "title")', ['https://e.example/?q=`']],
