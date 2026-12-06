@@ -35,7 +35,10 @@ const cases = [
   ['[t](https://dest.example/a! )', ['https://dest.example/a!']],
   ['[t](https://d.example/a! "say \\"hi\\"")', ['https://d.example/a!']],
   ['[r/foo](/r/foo) and https://x.example/', ['https://x.example/']],
-  ['https://a.example[t](https://b.example)', ['https://a.example', 'https://b.example']],
+  // a bare URL outside link text keeps its brackets, as in GFM
+  ['https://a.example[t](https://b.example)', []], // one GFM autolink whose host is not valid
+  ['https://shop.example/?q=[status](open)&page=2', ['https://shop.example/?q=[status](open)&page=2']],
+  ['see https://a.example/x and [t](https://b.example)', ['https://a.example/x', 'https://b.example']],
   ['[a](https://a.example) [b](https://b.example)', ['https://a.example', 'https://b.example']],
   // a link cannot hold a link: the inner one wins, the outer brackets are text
   ['[outer [inside](https://inside.example)](https://outside.example)', ['https://inside.example', 'https://outside.example']],
@@ -81,9 +84,13 @@ const cases = [
   ['[https://label.example](<https://dest.example>"title")', ['https://label.example', 'https://dest.example']],
   ['[https://label.example](https://dest.example/(a b)', ['https://label.example', 'https://dest.example/(a']],
   // more than 32 nested parentheses in a destination is text, as in cmark
-  ['[t](https://d.example/' + '('.repeat(33) + ')'.repeat(33) + ')', ['https://d.example/' + '('.repeat(33) + ')'.repeat(33)]],
-  ['[t](https://d.example/' + '('.repeat(32) + ')'.repeat(32) + ')', ['https://d.example/' + '('.repeat(32) + ')'.repeat(32)]],
+  ['[https://label.example](https://d.example/' + '('.repeat(33) + ')'.repeat(33) + ')', ['https://label.example', 'https://d.example/' + '('.repeat(33) + ')'.repeat(33)]],
+  ['[https://label.example](https://d.example/' + '('.repeat(32) + ')'.repeat(32) + ')', ['https://d.example/' + '('.repeat(32) + ')'.repeat(32)]],
   // character references in a destination
+  ['[d](https://e.example/?q=\\&#65;)', ['https://e.example/?q=&#65;']],
+  ['[d](https://e.example/?q=&#xD800;&#56320;)', ['https://e.example/?q=\uFFFD\uFFFD']],
+  // lengths count characters, not UTF-16 units: a long emoji title still ends its link
+  ['[https://label.example](https://dest.example/a! "' + '😀'.repeat(5100) + '")', ['https://dest.example/a!']],
   ['[docs](https://one.example/a&#x3F;q=7)', ['https://one.example/a?q=7']],
   ['[docs](https://one.example/?a=1&#38;b=2)', ['https://one.example/?a=1&b=2']],
   // an unclosed destination is plain text with a bare link in it

@@ -233,8 +233,6 @@ function trimBareUrl(url: string): string {
   return url.slice(0, end);
 }
 
-// Reddit comments are at most 10000 characters, so every complete link in one is read in full.
-const MAX_DESTINATION = 10000;
 // CommonMark lets parsers limit nested parentheses in a destination; cmark, its reference parser, uses 32.
 const MAX_PAREN_DEPTH = 32;
 const BARE_LINK_STOP = new Set(['<', '>', '`']);
@@ -270,12 +268,11 @@ function skipSpace(text: string, i: number, limit: number): number {
 
 /**
  * Reads "(destination "title")" of a Markdown link from text[i] === '('. Returns the destination and the index
- * after the closing ')', or null when it is not a complete link destination. Longer destinations and titles
- * than MAX_DESTINATION characters are read as plain text, which keeps hostile input linear.
+ * after the closing ')', or null when it is not a complete link destination.
  */
 function readDestination(text: string, i: number, lastIndexOf: (ch: string) => number): { url: string; end: number } | null {
   if (lastIndexOf(')') <= i) return null; // a link needs a closing ')' after this point
-  const limit = Math.min(text.length, i + MAX_DESTINATION);
+  const limit = text.length;
   i = skipSpace(text, i + 1, limit);
   let url: string;
   if (text[i] === '<') {
@@ -318,7 +315,7 @@ function readDestination(text: string, i: number, lastIndexOf: (ch: string) => n
     if (i >= limit) return null;
     i = skipSpace(text, i + 1, limit);
   }
-  return i < limit && text[i] === ')' ? { url: decodeReferences(unescapeMarkdown(url)), end: i + 1 } : null;
+  return i < limit && text[i] === ')' ? { url: decodeDestination(url), end: i + 1 } : null;
 }
 
 /**
@@ -349,6 +346,11 @@ function markdownLinks(text: string): Array<{ start: number; end: number; url: s
       activeFrom = 0;
       continue;
     }
+    if (openers.length === 0 && (c === 'h' || c === 'H') && /^https?:\/\//i.test(text.slice(i, i + 8))) {
+      // A bare URL outside link text runs to whitespace or '<', brackets included (?q=[a](b)&p=2), as in GFM.
+      while (i + 1 < text.length && !/[\s<]/.test(text[i + 1])) i++;
+      continue;
+    }
     if (c === '[') { openers.push(i); continue; }
     if (c !== ']' || openers.length === 0) continue;
     const start = openers.pop()!;
@@ -365,13 +367,19 @@ function markdownLinks(text: string): Array<{ start: number; end: number; url: s
 
 const NAMED_REFERENCES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
-/** CommonMark character references in a link destination: &#63; &#x3F; and the common named ones. */
-function decodeReferences(url: string): string {
-  return url.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos));/g, (_match, dec, hex, name) => {
-    if (name) return NAMED_REFERENCES[name];
-    const code = dec ? parseInt(dec, 10) : parseInt(hex, 16);
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '\uFFFD';
-  });
+/**
+ * A link destination as CommonMark reads it, in one pass so an escaped '&' stays literal: backslash escapes
+ * of ASCII punctuation, and character references (&#63; &#x3F; and the common named ones). A reference to 0,
+ * a surrogate or past U+10FFFF becomes U+FFFD.
+ */
+function decodeDestination(url: string): string {
+  return url.replace(/\\([!-/:-@[-`{-~])|&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos));/g,
+    (_match, escaped, dec, hex, name) => {
+      if (escaped) return escaped;
+      if (name) return NAMED_REFERENCES[name];
+      const code = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+      return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : '\uFFFD';
+    });
 }
 
 function isWebUrl(url: string): boolean {
