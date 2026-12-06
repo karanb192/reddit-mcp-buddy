@@ -10,6 +10,16 @@ const cases = [
   ['**https://example.com/a**', ['https://example.com/a']],
   ['"https://example.com/a"', ['https://example.com/a']],
   ['`curl https://api.example.com/v1`', ['https://api.example.com/v1']],
+  // inline code is literal: only its closing backticks are cut
+  ['`curl https://example.org/~ -I`', ['https://example.org/~']],
+  ['`https://docs.example/x#operator.and_`', ['https://docs.example/x#operator.and_']],
+  ['``a ` b`` then https://e.example/?query=`level`', ['https://e.example/?query=`level`']],
+  ['\\` then https://e.example/?query=`level`', ['https://e.example/?query=`level`']],
+  // '<' must touch the URL to make it <url>
+  ['Open < https://shop.example/?filter=price>50 >', ['https://shop.example/?filter=price>50']],
+  // a destination may start after a line break, or after any number of spaces
+  ['[AND](\nhttps://docs.python.org/3/library/operator.html#operator.and_ "reference")', ['https://docs.python.org/3/library/operator.html#operator.and_']],
+  ['[a](' + ' '.repeat(70) + 'https://e.example/x_)', ['https://e.example/x_']],
   // a closing bracket stays only when the URL opened one
   ['(see https://example.com/a)', ['https://example.com/a']],
   ['https://en.wikipedia.org/wiki/Foo_(bar)', ['https://en.wikipedia.org/wiki/Foo_(bar)']],
@@ -74,9 +84,15 @@ const samples = [
 ];
 // main's exact scan, no exclusions
 const mainRuns = text => text.match(/https?:\/\/[^\s]+/g) || [];
-for (const text of samples) {
+// Each run main finds is matched, in order, to its own result (a split adds the destination after it).
+for (const text of [...samples, 'https://a.example https://a.example/guide']) {
   const got = extractUrls(text);
-  for (const run of mainRuns(text)) assert.ok(got.some(url => run.startsWith(url)), `${JSON.stringify(text)} lost ${run}`);
+  let k = 0;
+  for (const run of mainRuns(text)) {
+    while (k < got.length && !run.startsWith(got[k])) k++;
+    assert.ok(k < got.length, `${JSON.stringify(text)} lost ${run}`);
+    k++;
+  }
 }
 
 // long inputs stay fast (Reddit comments are at most 10000 characters)

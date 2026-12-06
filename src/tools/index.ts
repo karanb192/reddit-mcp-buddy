@@ -255,32 +255,77 @@ function linkTextEnd(url: string): number {
 }
 
 /**
+ * Inline code spans, as CommonMark finds them: a run of backticks not escaped by a backslash opens a span that
+ * the next run of the same length closes. Returns each span's content start and closing-run start.
+ */
+function codeSpans(text: string): Array<{ from: number; close: number }> {
+  const runs: Array<{ at: number; len: number }> = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\' && text[i + 1] === '`') { i++; continue; }
+    if (text[i] !== '`') continue;
+    let j = i;
+    while (text[j] === '`') j++;
+    runs.push({ at: i, len: j - i });
+    i = j - 1;
+  }
+  // Runs of each length in order, so the next run of the same length is found without rescanning.
+  const byLength = new Map<number, number[]>();
+  runs.forEach((run, k) => (byLength.get(run.len) ?? byLength.set(run.len, []).get(run.len)!).push(k));
+  const nextOfLength = new Map<number, number>();
+  const spans = [];
+  for (let k = 0; k < runs.length; k++) {
+    const { at, len } = runs[k];
+    const same = byLength.get(len)!;
+    let p = nextOfLength.get(len) ?? 0;
+    while (p < same.length && same[p] <= k) p++;
+    nextOfLength.set(len, p);
+    if (p >= same.length) continue;
+    const closer = runs[same[p]];
+    spans.push({ from: at + len, close: closer.at });
+    k = same[p]; // runs inside the span are its content
+  }
+  return spans;
+}
+
+/**
  * The URLs in a comment: every run main's scan finds (http:// or https:// up to whitespace), cut only where
  * Markdown or a sentence added characters to it. A Markdown link [text](url) gives its destination without
  * the closing ')' (a destination ended by a space, before a title, is kept whole); <url> ends at its '>'; a URL
- * in link text ends at the ']' that closes it; inline code drops its closing backtick; any other URL drops what
+ * in link text ends at the ']' that closes it; a URL in inline code is literal and only loses the closing
+ * backticks; any other URL drops what
  * GFM leaves out of a bare link (a full stop, a closing bracket it did not open). Escaped characters never end
  * a link. When a cut would leave only the scheme, the run is kept as found, so every URL main's scan finds is
  * still returned, at most shortened.
  */
 export function extractUrls(body: string): string[] {
   const urls: string[] = [];
-  // Backticks seen so far on each line, to tell whether a URL sits inside inline code.
-  const ticks = new Int32Array(body.length + 1);
-  for (let i = 0; i < body.length; i++) ticks[i + 1] = body[i] === '\n' ? 0 : ticks[i] + (body[i] === '`' ? 1 : 0);
+  const spans = codeSpans(body);
+  let span = 0;
   const pending: Array<{ text: string; at: number }> = [];
   for (const m of body.matchAll(/https?:\/\/[^\s]+/g)) pending.push({ text: m[0], at: m.index });
   while (pending.length) {
     const { text, at } = pending.shift()!;
     const runEndsAtSpace = at + text.length === body.length || /\s/.test(body[at + text.length]);
-    const before = body.slice(Math.max(0, at - 64), at).replace(/[ \t]+$/, '').slice(-2);
+    // What precedes the URL, past the spaces and at most one line break a Markdown destination allows.
+    let k = at;
+    while (k > 0 && (body[k - 1] === ' ' || body[k - 1] === '\t')) k--;
+    if (k > 0 && body[k - 1] === '\n') {
+      k--;
+      while (k > 0 && (body[k - 1] === ' ' || body[k - 1] === '\t')) k--;
+    }
+    const destination = body.slice(Math.max(0, k - 2), k) === '](';
+    while (span < spans.length && spans[span].close <= at) span++;
+    const inCode = span < spans.length && spans[span].from <= at;
     let url = text;
-    if (before === '](') {
+    if (inCode) {
+      // Code is literal: only the closing backticks are cut.
+      url = url.slice(0, Math.max(0, spans[span].close - at));
+    } else if (destination) {
       const end = closerAt(url, ')', '(');
       // No ')' in the run: a space ended the destination before its title, so the run is the destination.
       if (end >= 0) url = url.slice(0, end);
       else if (!runEndsAtSpace) url = trimTrailing(url);
-    } else if (before.endsWith('<') && closerAt(url, '>') >= 0) {
+    } else if (body[at - 1] === '<' && closerAt(url, '>') >= 0) {
       url = url.slice(0, closerAt(url, '>'));
     } else {
       const label = linkTextEnd(url);
@@ -291,7 +336,6 @@ export function extractUrls(body: string): string[] {
         if (next >= 0) pending.unshift({ text: rest.slice(next), at: at + label + 2 + next });
         url = url.slice(0, label);
       }
-      if (ticks[at] % 2 === 1) url = url.replace(/`+$/, ''); // inside inline code
       url = trimTrailing(url);
     }
     urls.push(/^https?:\/\/$/.test(url) ? text : url);
