@@ -212,20 +212,28 @@ export function cutText(text: string, max: number): string {
   return text.slice(0, units);
 }
 
-const HTML_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
-// GitHub Flavored Markdown leaves these out of a bare link when they end it.
-const TRAILING_PUNCTUATION = '?!.,:*_~';
+// GitHub Flavored Markdown (cmark-gfm) leaves these out of a bare link when they end it.
+const TRAILING_PUNCTUATION = `?!.,:*_~'"`;
 
-/** Drops what Reddit would not count as part of a bare link: trailing punctuation and unmatched closers. */
+/**
+ * Drops what GFM does not count as part of a bare link: trailing punctuation, a trailing entity such as &gt;,
+ * and a closing ')' or ']' the link did not open.
+ */
 function trimBareUrl(url: string): string {
-  const counts: Record<string, number> = { '(': 0, ')': 0, '[': 0, ']': 0, '"': 0, "'": 0 };
+  const counts: Record<string, number> = { '(': 0, ')': 0, '[': 0, ']': 0 };
   for (const ch of url) if (ch in counts) counts[ch]++;
   let end = url.length;
   while (end > 0) {
     const last = url[end - 1];
+    if (last === ';') {
+      let amp = end - 2;
+      while (amp >= 0 && /[A-Za-z0-9]/.test(url[amp])) amp--;
+      if (amp < 0 || url[amp] !== '&' || amp === end - 2) break;
+      end = amp;
+      continue;
+    }
     const unmatched = (last === ')' && counts[')'] > counts['('])
-      || (last === ']' && counts[']'] > counts['['])
-      || ((last === '"' || last === "'") && counts[last] % 2 === 1);
+      || (last === ']' && counts[']'] > counts['[']);
     if (!TRAILING_PUNCTUATION.includes(last) && !unmatched) break;
     if (last in counts) counts[last]--;
     end--;
@@ -239,6 +247,7 @@ const BARE_LINK_STOP = new Set(['<', '`']);
 // <https://...>: CommonMark autolinks bind tighter than link brackets, and they end at the first '>'.
 const AUTOLINK = /<(https?:\/\/[^\s<>]*)>/iy;
 const BLANK_LINE = /\n[ \t]*\n/y;
+const BLOCK_START = /^ {0,3}(?:[-*+] |\d{1,9}[.)] |#{1,6}(?: |$)|>|\|)/;
 
 function autolinkAt(text: string, i: number): string | null {
   AUTOLINK.lastIndex = i;
@@ -311,6 +320,7 @@ function readDestination(text: string, i: number, lastIndexOf: (ch: string) => n
     for (i++; i < limit && text[i] !== closer; i++) {
       if (escapesNext(text, i)) i++;
       else if (text[i] === '\n' && blankLineAt(text, i)) return null;
+      else if (opener === '(' && text[i] === '(') return null; // CommonMark: a (title) holds no unescaped '('
     }
     if (i >= limit) return null;
     i = skipSpace(text, i + 1, limit);
@@ -318,19 +328,25 @@ function readDestination(text: string, i: number, lastIndexOf: (ch: string) => n
   return i < limit && text[i] === ')' ? { url: decodeDestination(url), end: i + 1 } : null;
 }
 
-// GFM recognises a bare link at the start of a line, after whitespace, or after * _ ~ (, never inside a word
-// (git+https://..., view-source:https://...). '[' and '"' are allowed too, for URLs in link text and quotes.
+// A bare http(s) link never starts inside a word (git+https://..., view-source:https://...). GFM also wants a
+// line start, whitespace or * _ ~ ( before it; '[', quotes and the like are allowed here too, as main allowed them.
 const BARE_START = /(?:https?:\/\/|www\.)/iy;
 const BARE_BOUNDARY = /[A-Za-z0-9+.\-:/@]/;
 
 /** Length of the bare link starting at i (http://, https:// or www.), or 0 when none starts there. */
 function bareLinkAt(text: string, i: number, insideLinkText: boolean): number {
-  if (i > 0 && BARE_BOUNDARY.test(text[i - 1])) return 0;
+  const before = i > 0 ? text[i - 1] : '';
+  if (BARE_BOUNDARY.test(before)) return 0;
   BARE_START.lastIndex = i;
   if (!BARE_START.test(text)) return 0;
+  // www. links are GFM's own invention, so they follow its start rule strictly: line start, whitespace, * _ ~ (
+  if ((text[i] === 'w' || text[i] === 'W') && before !== '' && !/[\s*_~(]/.test(before)) return 0;
+  // In a table row, '|' separates cells.
+  const lineStart = text.lastIndexOf('\n', i - 1) + 1;
+  const inTable = /^[ \t]*\|/.test(text.slice(lineStart, i + 1));
   let to = i;
   let open = 0; // '[' the URL opens itself, as in ?filter[price][min]=5
-  for (; to < text.length && !BARE_LINK_STOP.has(text[to]) && !/\s/.test(text[to]); to++) {
+  for (; to < text.length && !BARE_LINK_STOP.has(text[to]) && !/\s/.test(text[to]) && !(inTable && text[to] === '|'); to++) {
     if (escapesNext(text, to)) { to++; continue; }
     if (text[to] === '[') open++;
     else if (text[to] === ']') {
@@ -370,7 +386,8 @@ function findLinks(text: string): Found[] {
       }
       continue;
     }
-    if (c === '\n' && blankLineAt(text, i)) {
+    if (c === '\n' && (blankLineAt(text, i) || BLOCK_START.test(text.slice(i + 1, i + 8)))) {
+      // A new paragraph, list item, quote, heading or table row: brackets left open are plain text.
       openers.length = 0;
       activeFrom = 0;
       continue;
@@ -426,12 +443,12 @@ function isWebUrl(url: string): boolean {
  * The links a comment points to, as a reader would click them on Reddit. A Markdown link [text](url "title")
  * gives its destination whole; its text and title are only shown, so URLs there are not returned. A bare link
  * (http://, https:// or www., not inside a word) stops at whitespace, < or ` and before trailing punctuation;
- * <url> is kept whole. Reddit's &amp; &lt; &gt;
- * escapes and Markdown backslash escapes are undone. URLs in code are returned like any text. Reference-style
+ * <url> is kept whole. Markdown backslash escapes are undone. URLs in code are returned like any text. Reference-style
  * links ([text][label] with a [label]: url line) are not resolved: their URLs are read as bare links.
  */
 export function extractUrls(body: string): string[] {
-  const text = body.replace(/\r\n?/g, '\n').replace(/&(?:amp|lt|gt);/g, m => HTML_ENTITIES[m]);
+  // get_post_details asks Reddit for raw_json=1, so the body is the Markdown as typed, with no HTML escaping.
+  const text = body.replace(/\r\n?/g, '\n');
   const urls: string[] = [];
   for (const link of findLinks(text)) {
     let url = link.bare ? trimBareUrl(unescapeMarkdown(link.url)) : link.url;

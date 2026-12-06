@@ -25,7 +25,8 @@ const cases = [
   ['[see https://a.com here](https://b.com/x) and https://c.com', ['https://b.com/x', 'https://c.com']],
   // explicit links keep their own punctuation
   ['[docs](https://example.org/wow! "title")', ['https://example.org/wow!']],
-  ['&lt;https://example.org/wow!&gt;', ['https://example.org/wow!']],
+  // the body arrives as typed (raw_json=1): an entity typed after a bare link is not part of it, as in GFM
+  ['&lt;https://example.org/wow!&gt;', ['https://example.org/wow']],
   ['[t](<https://example.org/a.>)', ['https://example.org/a.']],
   ['[see [manual] https://shown.example](https://dest.example)', ['https://dest.example']],
   ['[https://shown.example](unfinished', ['https://shown.example']],
@@ -67,9 +68,11 @@ const cases = [
   ['[https://shown.example/path][guide]', ['https://shown.example/path']],
   // inside <url> a backslash is part of the link
   ['<https://one.example/?pattern=\\*>', ['https://one.example/?pattern=\\*']],
-  // '>' belongs to a bare link (Reddit sends it as &gt;); only <url> ends at '>'
+  // '>' belongs to a bare link; only <url> ends at '>'
   ['https://shop.example/search?filter=price>50', ['https://shop.example/search?filter=price>50']],
-  ['https://shop.example/search?filter=price&gt;50 ok', ['https://shop.example/search?filter=price>50']],
+  ['https://shop.example/search?filter=price&gt;50 ok', ['https://shop.example/search?filter=price&gt;50']],
+  ['https://docs.example/search?q=&lt;error', ['https://docs.example/search?q=&lt;error']],
+  ['https://e.example/?q=AT&amp;T', ['https://e.example/?q=AT&amp;T']],
   ['https://files.example/a>b', ['https://files.example/a>b']],
   // a bare link wins unless the brackets around it really form a link
   ['[edit: try https://api.example/search?q=[status](open) for the list]', ['https://api.example/search?q=[status](open)']],
@@ -81,6 +84,24 @@ const cases = [
   ['git+https://github.com/example/lib.git', []],
   ['view-source:https://e.example/path', []],
   ['x(https://e.example/a) *https://e.example/b* "https://e.example/c"', ['https://e.example/a', 'https://e.example/b', 'https://e.example/c']],
+  // a list item, quote, heading or table row ends brackets left open on the line before
+  ['- [Guide: https://one.example\n- FAQ](/r/books)', ['https://one.example']],
+  ['> [quote https://one.example\n# Heading](/r/books)', ['https://one.example']],
+  ['[a link across\nlines](https://one.example)', ['https://one.example']],
+  // www. starts only where GFM allows it
+  ['Paste SITE=www.example.org into the config', []],
+  ['bob!www.example.com', []],
+  ['(www.example.com)', ['http://www.example.com']],
+  // table cells
+  ['|https://docs.example/guide|https://mirror.example/guide|', ['https://docs.example/guide', 'https://mirror.example/guide']],
+  ['| https://docs.example/guide |', ['https://docs.example/guide']],
+  ['|https://docs.example/guide|', ['https://docs.example/guide']],
+  // a trailing quote is dropped whatever came before, as cmark-gfm does
+  ["https://en.wikipedia.org/wiki/Don't_Stop_Believin'", ["https://en.wikipedia.org/wiki/Don't_Stop_Believin"]],
+  ["https://e.example/?q='sale'", ["https://e.example/?q='sale"]],
+  ['[t](https://d.example/a (a (b) c))', ['https://d.example/a']],
+  ['https://e.example/a&amp;&lt;', ['https://e.example/a']],
+  ['https://e.example/a&;', ['https://e.example/a&;']],
   // any escaped ASCII punctuation stands for itself
   ['[docs](https://e.example/search\\?q=x)', ['https://e.example/search?q=x']],
   ['[docs](<https://e.example/search\\?q=x\\&y=1>)', ['https://e.example/search?q=x&y=1']],
@@ -111,9 +132,7 @@ const cases = [
   ['[t](https://example.org/a.', ['https://example.org/a']],
   // URLs in code are still links the commenter shared
   ['`curl https://api.example.com/v1`', ['https://api.example.com/v1']],
-  // Reddit's HTML escapes and Markdown backslash escapes are undone
   ['&lt;https://example.com/a&gt;', ['https://example.com/a']],
-  ['https://example.com/?a=1&amp;b=2', ['https://example.com/?a=1&b=2']],
   ['https://en.wikipedia.org/wiki/Foo\\_bar', ['https://en.wikipedia.org/wiki/Foo_bar']],
   // valid URLs are kept as they are
   ['http://x', ['http://x']],
