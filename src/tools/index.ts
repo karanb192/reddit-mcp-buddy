@@ -212,6 +212,153 @@ export function cutText(text: string, max: number): string {
   return text.slice(0, units);
 }
 
+// Sentence and emphasis punctuation that GitHub Flavored Markdown leaves out of a link when it ends one. GFM
+// also drops '_' and '~', but URLs end in those (#operator.and_, /~user), so they stay.
+const TRAILING_PUNCTUATION = `?!.,:*'"`;
+
+/** Drops trailing punctuation and a closing ')' or ']' the link did not open, as GFM does for a bare link. */
+function trimTrailing(url: string): string {
+  const counts: Record<string, number> = { '(': 0, ')': 0, '[': 0, ']': 0 };
+  for (const ch of url) if (ch in counts) counts[ch]++;
+  let end = url.length;
+  while (end > 0) {
+    const last = url[end - 1];
+    const unmatched = (last === ')' && counts[')'] > counts['(']) || (last === ']' && counts[']'] > counts['[']);
+    if (!TRAILING_PUNCTUATION.includes(last) && !unmatched) break;
+    if (last in counts) counts[last]--;
+    end--;
+  }
+  return url.slice(0, end);
+}
+
+/** Index of the first unescaped closer at depth 0, counting the opener when given; -1 if none. */
+function closerAt(url: string, closer: string, opener?: string): number {
+  let depth = 0;
+  for (let i = 0; i < url.length; i++) {
+    if (url[i] === '\\') { i++; continue; }
+    if (opener && url[i] === opener) depth++;
+    else if (url[i] === closer && depth-- === 0) return i;
+  }
+  return -1;
+}
+
+/** Where link text around a URL ends: a "](" or "][" whose ']' the URL did not open ([https://a](https://b)). */
+function linkTextEnd(url: string): number {
+  let open = 0;
+  for (let i = 0; i < url.length; i++) {
+    if (url[i] === '[') open++;
+    else if (url[i] === ']') {
+      if (open > 0) open--;
+      else if (url[i + 1] === '(' || url[i + 1] === '[') return i;
+    }
+  }
+  return -1;
+}
+
+/** Whether the character at i is escaped by an odd number of backslashes before it. */
+function escaped(body: string, i: number): boolean {
+  let slashes = 0;
+  while (i - slashes > 0 && body[i - slashes - 1] === '\\') slashes++;
+  return slashes % 2 === 1;
+}
+
+/** Whether "](" comes right before position i, past the spaces and one line break a destination allows. */
+function opensDestination(body: string, i: number): boolean {
+  let k = i;
+  while (k > 0 && (body[k - 1] === ' ' || body[k - 1] === '\t')) k--;
+  if (k > 0 && body[k - 1] === '\n') {
+    k--;
+    while (k > 0 && (body[k - 1] === ' ' || body[k - 1] === '\t')) k--;
+  }
+  return k >= 2 && body[k - 2] === ']' && body[k - 1] === '(';
+}
+
+/**
+ * The URLs in a comment: every run main's scan finds (http:// or https:// up to whitespace), cut only where
+ * Markdown or a sentence added characters to it:
+ * - a Markdown destination [text](url) loses its closing ')' (escapes and balanced parentheses stay inside);
+ *   one that a space ends, before its title, is kept whole;
+ * - <url> ends at its first '>' (in [text](<url>), at the first unescaped one);
+ * - a URL in link text ends at the ']' that closes it, and the destination after it is read as its own URL;
+ * - `https://x` ends at its closing backticks when only punctuation follows them;
+ * - after any other backtick on the line the URL may be code, which is literal, so nothing is trimmed;
+ * - otherwise the URL drops what GFM leaves out of a bare link (a full stop, a closing bracket it did not open).
+ * A cut that would leave only the scheme keeps the run, so every URL main's scan finds is still returned, at
+ * most shortened.
+ */
+export function extractUrls(body: string): string[] {
+  const urls: string[] = [];
+  body = body.replace(/\r\n?/g, '\n');
+  // chained: a <url> found after another one's '>' inside the same run, which may be dropped if invalid since the
+  // first URL already stands for main's run.
+  const pending: Array<{ text: string; at: number; chained?: boolean }> = [];
+  for (const m of body.matchAll(/https?:\/\/[^\s]+/g)) pending.push({ text: m[0], at: m.index });
+  if (pending.length === 0) return urls;
+  while (pending.length) {
+    const { text, at, chained } = pending.shift()!;
+    const destination = opensDestination(body, at);
+    let url = text;
+    // `https://x`: backticks right before the URL, not escaped, wrap it as code; it ends at the same run.
+    let ticks = 0;
+    while (at - ticks > 0 && body[at - ticks - 1] === '`') ticks++;
+    let wrap = ticks > 0 && !escaped(body, at - ticks) ? new RegExp(`(?<!\`)\`{${ticks}}(?!\`)`).exec(url) : null;
+    // Only a run followed by nothing but closing brackets, quotes or sentence ends in any script (”, 。, । included) closes
+    // the wrapper; with anything else after it, the backticks are data and the run stays exactly as found.
+    if (wrap && !/^[\p{Pe}\p{Pf}\p{Terminal_Punctuation}\p{Quotation_Mark}…]*$/u.test(url.slice(wrap.index + ticks))) {
+      urls.push(text);
+      continue;
+    }
+    // Any other backtick earlier on the line may open code around the URL, and code is literal: keep the run.
+    const lineStart = body.lastIndexOf('\n', at - 1) + 1;
+    const maybeCode = !wrap && body.slice(lineStart, at).includes('`');
+    if (wrap) {
+      url = url.slice(0, wrap.index);
+    } else if (destination) {
+      const end = closerAt(url, ')', '(');
+      // No ')' in the run: a space ended the destination before its title, so the run is the destination.
+      if (end >= 0) url = url.slice(0, end);
+    } else if (body[at - 1] === '<' && !escaped(body, at - 1) && !url.includes('>')) {
+      // <url with a space…>: the scan stopped inside the brackets, so nothing here is sentence punctuation. A
+      // chained candidate is not one of main's runs, so an unfinished one adds nothing.
+      if (!chained) urls.push(text);
+      continue;
+    } else if (body[at - 1] === '<' && !escaped(body, at - 1)) {
+      // [text](<url>) is a link destination, where escapes count; a standalone <url> is an autolink, where
+      // CommonMark ignores them, so it ends at the first '>'. A '<' before that closer means this is no <url>.
+      const inDestination = opensDestination(body, at - 1);
+      const close = inDestination ? closerAt(url, '>') : url.indexOf('>');
+      // A '<' before the closer (unescaped, in a destination; any, in an autolink) means this is no <url>.
+      const opener = inDestination ? closerAt(url, '<') : url.indexOf('<');
+      const valid = close >= 0 && (opener < 0 || opener > close);
+      // <https://a>,<https://b>: the rest of the run may hold more autolinks; escaped ones are text.
+      const from = valid ? close + 1 : 0;
+      const nextAutolink = /<https?:\/\//g;
+      nextAutolink.lastIndex = from;
+      let next: RegExpExecArray | null;
+      while ((next = nextAutolink.exec(url)) !== null && escaped(body, at + next.index)) { /* skip \< */ }
+      if (next && (valid || chained)) pending.unshift({ text: url.slice(next.index + 1), at: at + next.index + 1, chained: true });
+      if (!valid) {
+        if (!chained) urls.push(text);
+        continue;
+      }
+      url = url.slice(0, close);
+    } else {
+      const label = linkTextEnd(url);
+      if (label >= 0) {
+        // The rest may hold the link's destination, [https://a](https://b): read it as a URL of its own.
+        const rest = url.slice(label + 2);
+        const next = rest.search(/https?:\/\//);
+        if (next >= 0) pending.unshift({ text: rest.slice(next), at: at + label + 2 + next });
+        url = url.slice(0, label);
+      }
+      if (!maybeCode) url = trimTrailing(url);
+    }
+    if (!/^https?:\/\/$/.test(url)) urls.push(url);
+    else if (!chained) urls.push(text);
+  }
+  return urls;
+}
+
 export class RedditTools {
   constructor(private api: RedditAPI, private nsfwMode: NsfwMode = 'ask') {}
 
@@ -542,7 +689,7 @@ export class RedditTools {
         const c = child.data;
         const body = c.body || '';
         if (params.extract_links) {
-          for (const url of body.match(/https?:\/\/[^\s]+/g) || []) links.add(url);
+          for (const url of extractUrls(body)) links.add(url);
         }
         const clipped = cutText(body, maxComment);
         const node: CommentNode = {
