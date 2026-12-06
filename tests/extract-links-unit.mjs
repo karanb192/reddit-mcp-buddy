@@ -20,6 +20,13 @@ const cases = [
   ['\\` then https://e.example/?query=`level`', ['https://e.example/?query=`level`']],
   ['The drive is `C:\\`. Run `curl https://example.org/~ -I`', ['https://example.org/~']],
   ['First https://logs.example/?q=a`b then https://docs.example/?q=`level` today', ['https://logs.example/?q=a`b', 'https://docs.example/?q=`level`']],
+  // a backtick is formatting only when an earlier one on the line opens inline code; code is literal
+  ['https://search.example/?q=` and https://search.example/?q=', ['https://search.example/?q=`', 'https://search.example/?q=']],
+  ['`curl https://en.wikipedia.org/wiki/Help! -I`', ['https://en.wikipedia.org/wiki/Help!']],
+  ['`ls https://cdn.example/?prefix=build*`', ['https://cdn.example/?prefix=build*']],
+  ['Open `https://docs.example/guide`.', ['https://docs.example/guide']],
+  ['(see `https://docs.example/guide`)', ['https://docs.example/guide']],
+  ['[t](https://e.example/?q=` "title")', ['https://e.example/?q=`']],
   ['[AND](\r\nhttps://docs.python.org/3/library/operator.html#operator.and_ "reference")', ['https://docs.python.org/3/library/operator.html#operator.and_']],
   ['[AND](\rhttps://docs.python.org/3/library/operator.html#operator.and_ "reference")', ['https://docs.python.org/3/library/operator.html#operator.and_']],
   ['[https://a.example](https://b.example) https://b.example/guide', ['https://a.example', 'https://b.example', 'https://b.example/guide']],
@@ -126,6 +133,9 @@ for (const text of [...samples, 'https://a.example https://a.example/guide']) {
   const tools = new RedditTools({ getPost: async () => listing });
   const out = await tools.getPostDetails(getPostDetailsSchema.parse({ post_id: 'p1', subreddit: 'sub', extract_links: true }));
   assert.deepEqual(out.extracted_links, ['https://example.com/docs', 'https://example.com/b'], 'deduplicated, punctuation dropped');
+  listing[1].data.children[1].data.body = 'Empty search https://search.example/?q= and a backtick search https://search.example/?q=` today';
+  const two = await tools.getPostDetails(getPostDetailsSchema.parse({ post_id: 'p1', subreddit: 'sub', extract_links: true }));
+  assert.deepEqual(two.extracted_links.slice(-2), ['https://search.example/?q=', 'https://search.example/?q=`'], 'distinct URLs stay distinct');
 }
 
 console.log('EXTRACT-LINKS: pass');
