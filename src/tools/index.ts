@@ -213,8 +213,9 @@ export function cutText(text: string, max: number): string {
 }
 
 const HTML_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
-// GitHub Flavored Markdown leaves these out of a bare link when they end it.
-const TRAILING_PUNCTUATION = '?!.,:*_~';
+// GitHub Flavored Markdown leaves these out of a bare link when they end it; a backslash there is a
+// Markdown line break, not part of the link.
+const TRAILING_PUNCTUATION = '?!.,:*_~\\';
 
 /** Drops what Reddit would not count as part of a bare link: trailing punctuation and unmatched closers. */
 function trimBareUrl(url: string): string {
@@ -249,7 +250,9 @@ function blankLineAt(text: string, i: number): boolean {
   return BLANK_LINE.test(text);
 }
 
-// CommonMark: a backslash before any ASCII punctuation character stands for that character.
+// CommonMark: a backslash before any ASCII punctuation character stands for that character; before anything
+// else (a line break included) it is a plain backslash.
+const escapesNext = (text: string, i: number) => text[i] === '\\' && /[!-/:-@[-`{-~]/.test(text[i + 1] ?? '');
 const unescapeMarkdown = (url: string) => url.replace(/\\([!-/:-@[-`{-~])/g, '$1');
 
 /** Index after the spaces and tabs (and at most one line break) starting at i, stopping at limit. */
@@ -275,7 +278,7 @@ function readDestination(text: string, i: number): { url: string; end: number } 
   if (text[i] === '<') {
     const from = i + 1;
     for (i = from; i < limit && text[i] !== '>'; i++) {
-      if (text[i] === '\\') i++;
+      if (escapesNext(text, i)) i++;
       else if (text[i] === '<' || text[i] === '\n') return null;
     }
     if (i >= limit) return null;
@@ -286,7 +289,7 @@ function readDestination(text: string, i: number): { url: string; end: number } 
     const from = i;
     for (; i < limit; i++) {
       const c = text[i];
-      if (c === '\\') { i++; continue; }
+      if (escapesNext(text, i)) { i++; continue; }
       if (c <= ' ') break; // CommonMark: a destination has no spaces or control characters
       if (c === '(') depth++;
       else if (c === ')') {
@@ -301,7 +304,7 @@ function readDestination(text: string, i: number): { url: string; end: number } 
   if (i < limit && (opener === '"' || opener === "'" || opener === '(')) {
     const closer = opener === '(' ? ')' : opener;
     for (i++; i < limit && text[i] !== closer; i++) {
-      if (text[i] === '\\') i++;
+      if (escapesNext(text, i)) i++;
       else if (blankLineAt(text, i)) return null;
     }
     if (i >= limit) return null;
@@ -321,7 +324,7 @@ function markdownLinks(text: string): Array<{ start: number; end: number; url: s
   let activeFrom = 0; // openers below this index sit around a link and can no longer start one
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (c === '\\') { i++; continue; }
+    if (escapesNext(text, i)) { i++; continue; }
     if (c === '<') {
       const auto = autolinkAt(text, i);
       if (auto !== null) i += auto.length + 1;
@@ -347,6 +350,21 @@ function markdownLinks(text: string): Array<{ start: number; end: number; url: s
   return links;
 }
 
+/**
+ * Reference definitions, "[label]: destination" on a line of their own (up to three spaces in), which a
+ * [text][label] link elsewhere points to. The destination is explicit; the rest of the line is not a link.
+ */
+function referenceDefinitions(text: string): Array<{ start: number; end: number; url: string }> {
+  const defs = [];
+  const def = /^ {0,3}\[(?:[^[\]\\\n]|\\.){1,999}\]:[ \t]*\n?[ \t]*(<[^<>\n]*>|[^\s<]\S*)[^\n]*/gm;
+  let m: RegExpExecArray | null;
+  while ((m = def.exec(text)) !== null) {
+    const raw = m[1].startsWith('<') ? m[1].slice(1, -1) : m[1];
+    defs.push({ start: m.index, end: m.index + m[0].length, url: unescapeMarkdown(raw) });
+  }
+  return defs;
+}
+
 function isWebUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -363,8 +381,9 @@ function isWebUrl(url: string): boolean {
  * escapes and Markdown backslash escapes are undone. URLs in code are returned like any text.
  */
 export function extractUrls(body: string): string[] {
-  const text = body.replace(/&(?:amp|lt|gt);/g, m => HTML_ENTITIES[m]);
-  const links = markdownLinks(text);
+  const text = body.replace(/\r\n?/g, '\n').replace(/&(?:amp|lt|gt);/g, m => HTML_ENTITIES[m]);
+  const links = [...markdownLinks(text), ...referenceDefinitions(text)].sort((a, b) => a.start - b.start)
+    .filter((link, k, all) => k === 0 || link.start >= all[k - 1].end);
   const urls: string[] = [];
   const start = /https?:\/\//gi;
   let next = 0;
@@ -382,8 +401,8 @@ export function extractUrls(body: string): string[] {
     const auto = text[from - 1] === '<' ? autolinkAt(text, from - 1) : null;
     if (auto !== null) {
       start.lastIndex = from + auto.length + 1;
-      const url = unescapeMarkdown(auto);
-      if (isWebUrl(url)) urls.push(url);
+      // Backslash escapes do not apply inside an autolink: its text is the link as written.
+      if (isWebUrl(auto)) urls.push(auto);
       continue;
     }
     // A bare link ends at whitespace, < > or `, where a Markdown link begins (https://a.com[t](https://b.com)),

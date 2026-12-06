@@ -53,6 +53,17 @@ const cases = [
   ['ends with [https://shown.example\n\nnew paragraph](https://dest.example)', ['https://shown.example', 'https://dest.example']],
   ['[t](https://dest.example/a "title\n\nhttps://next.example")', ['https://dest.example/a', 'https://next.example']],
   ['[t](https://dest.example/a "two\nlines")', ['https://dest.example/a']],
+  // Windows line endings are the same blank lines
+  ['ends with [https://shown.example\r\n\r\nnew paragraph](https://dest.example)', ['https://shown.example', 'https://dest.example']],
+  ['[t](https://dest.example/a "title\r\n\r\nhttps://next.example")', ['https://dest.example/a', 'https://next.example']],
+  // a backslash before a line break escapes nothing, so the blank line still ends the paragraph
+  ['ends with [https://shown.example\\\n\nnew paragraph](https://dest.example)', ['https://shown.example', 'https://dest.example']],
+  // inside <url> a backslash is part of the link
+  ['<https://one.example/?pattern=\\*>', ['https://one.example/?pattern=\\*']],
+  // reference definitions give explicit destinations
+  ['[docs][guide]\n\n[guide]: https://one.example/a!', ['https://one.example/a!']],
+  ['[guide]: <https://one.example/a> "Title https://title.example"', ['https://one.example/a']],
+  ['  [g]: https://one.example/x\\_y.', ['https://one.example/x_y.']],
   // any escaped ASCII punctuation stands for itself
   ['[docs](https://e.example/search\\?q=x)', ['https://e.example/search?q=x']],
   ['[docs](<https://e.example/search\\?q=x\\&y=1>)', ['https://e.example/search?q=x&y=1']],
