@@ -26,7 +26,8 @@ try {
   if (manifest.version !== expected) throw new Error(`manifest.json says ${manifest.version}, package.json says ${expected}`);
 
   const cli = execFileSync('node', [join(dir, 'dist', 'cli.js'), '--version'], { cwd: home, env, encoding: 'utf8' });
-  if (!cli.includes(expected)) throw new Error(`cli.js --version printed "${cli.trim()}", expected ${expected}`);
+  const printed = cli.match(/\bv?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?!\S)/)?.[1];
+  if (printed !== expected) throw new Error(`cli.js --version printed "${cli.trim()}", expected ${expected}`);
 
   // Launch it the way Claude Desktop does: the manifest's own command, arguments and environment.
   // A setting takes its declared default, or stays empty as when the user leaves it blank. A placeholder

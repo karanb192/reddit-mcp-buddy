@@ -149,7 +149,7 @@ assert "server.json schema is valid" "[ '$SERVER_JSON_VALID' = 'valid' ]"
 
 log_subsection "CLI Flags"
 CLI_VERSION=$(node dist/cli.js --version 2>&1)
-assert "CLI --version outputs correct version" "echo '$CLI_VERSION' | grep -q '$PKG_VERSION'"
+assert "CLI --version outputs correct version" "[ '$CLI_VERSION' = 'Reddit MCP Buddy v$PKG_VERSION' ]"
 
 CLI_HELP=$(node dist/cli.js --help 2>&1)
 assert "CLI --help shows usage info" "echo \"$CLI_HELP\" | grep -q 'reddit-mcp-buddy'"

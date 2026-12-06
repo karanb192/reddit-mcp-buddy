@@ -14,9 +14,13 @@ const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
 const verifier = resolve('scripts/verify-mcpb.mjs');
 const work = mkdtempSync(join(tmpdir(), 'verify-mcpb-unit-'));
 
-// A stdio server that answers initialize with the given version and lists one tool.
-const server = (v, extra = '') => `${extra}
+// A stdio server that answers initialize with the given version and lists one tool. Like a strict client
+// would expect, it exits if the setting's default did not arrive or if tools/list comes before the
+// initialized notification.
+const server = (v) => `
+if (process.env.MODE !== 'ask') process.exit(3);
 let buf = '';
+let initialized = false;
 process.stdin.on('data', d => {
   buf += d;
   let nl;
@@ -24,7 +28,11 @@ process.stdin.on('data', d => {
     const msg = JSON.parse(buf.slice(0, nl)); buf = buf.slice(nl + 1);
     const reply = r => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: r }) + '\\n');
     if (msg.method === 'initialize') reply({ protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 't', version: '${v}' } });
-    if (msg.method === 'tools/list') reply({ tools: [{ name: 'get_post_details', inputSchema: { type: 'object' } }] });
+    if (msg.method === 'notifications/initialized') initialized = true;
+    if (msg.method === 'tools/list') {
+      if (!initialized) process.exit(4);
+      reply({ tools: [{ name: 'get_post_details', inputSchema: { type: 'object' } }] });
+    }
   }
 });`;
 
@@ -54,6 +62,8 @@ try {
   const broken = [
     ['wrong manifest version', { manifest: { version: '0.0.0' } }, /manifest\.json says 0\.0\.0/],
     ['cli prints another version', { cli: "console.log('v0.0.0')" }, /cli\.js --version printed/],
+    ['cli prints a prerelease of the version', { cli: `console.log('v${version}-beta.1')` }, /cli\.js --version printed/],
+    ['setting default missing', { manifest: { user_config: { mode: { type: 'string' } } } }, /exited|before answering/],
     ['missing dependency', { index: "import 'not-installed-anywhere';" }, /exited|before answering/],
     ['typo in launch args', { manifest: { server: { type: 'node', entry_point: 'dist/index.js', mcp_config: { command: 'node', args: ['${__dirname}/dist/indx.js'] } } } }, /exited|before answering/],
     ['misspelled setting', { manifest: withEnv({ MODE: '${user_config.mdoe}' }) }, /does not declare/],
