@@ -135,6 +135,7 @@ assert.equal(requests.length, 1, 'the original spelling stays cached');
   mockFetch(() => assert.fail('must be served from the cache'));
   assert.equal(await a.getPost('https://www.reddit.com/user/some-name/comments/1abc/t/'), listing);
   assert.equal(await a.getPost('https://www.reddit.com/r/u_some-name/comments/1abc/t/'), listing);
+  assert.equal(await a.getPost('https://www.reddit.com/r/u_some-name/comments/1abc.json?raw_json=1'), listing);
   await assert.rejects(a.getPost('https://example.org/reddit.com/user/some-name/comments/1abc/'), /Invalid post URL format/);
   c.destroy();
 }

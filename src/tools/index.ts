@@ -986,13 +986,13 @@ export class RedditTools {
     if (parsed) {
       if (parsed.hostname.toLowerCase() === 'redd.it') {
         // redd.it/postid: the subreddit is unknown, so the caller looks it up
-        const short = parsed.pathname.match(/^\/(\w+)\/?$/);
+        const short = parsed.pathname.match(/^\/(\w+)(?:\.[a-z]+)?\/?$/i);
         if (short) return `_${short[1]}`;
       } else {
         const post = parsePostPath(parsed.pathname);
         if (post) return `${post.subreddit}_${post.id}`;
         // Cross-post and gallery links carry the id without the subreddit
-        const bare = parsed.pathname.match(/^\/(?:comments|gallery)\/(\w+)(?:\/|$)/i);
+        const bare = parsed.pathname.match(/^\/(?:comments|gallery)\/(\w+)(?:\.[a-z]+)?(?:\/|$)/i);
         if (bare) return `_${bare[1]}`;
       }
     }

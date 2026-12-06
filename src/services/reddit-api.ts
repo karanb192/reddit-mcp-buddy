@@ -147,12 +147,13 @@ const SHARE_LINK_RE = new RegExp(
   String.raw`^(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/(${SUBREDDIT_IN_PATH})\/s\/(\w+)\/?$`, 'i'
 );
 const POST_PATH_RE = new RegExp(
-  String.raw`^\/(?:r\/(${SUBREDDIT_IN_PATH})|(?:user|u)\/(${USERNAME_IN_PATH}))\/comments\/([a-z0-9]+)(?:\/|$)`, 'i'
+  String.raw`^\/(?:r\/(${SUBREDDIT_IN_PATH})|(?:user|u)\/(${USERNAME_IN_PATH}))\/comments\/([a-z0-9]+)(?:\.[a-z]+)?(?:\/|$)`, 'i'
 );
 
 /**
  * The subreddit and post id in a reddit.com post path: /r/<sub>/comments/<id>/... or, for a profile post,
- * /user/<name>/comments/<id>/... (the same post as /r/u_<name>/comments/<id>). Null for any other path.
+ * /user/<name>/comments/<id>/... (the same post as /r/u_<name>/comments/<id>). The id may carry a format
+ * suffix such as .json. Null for any other path.
  */
 export function parsePostPath(pathname: string): { subreddit: string; id: string } | null {
   const m = pathname.match(POST_PATH_RE);
