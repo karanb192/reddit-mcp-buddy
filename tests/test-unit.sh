@@ -1863,9 +1863,9 @@ WRITEVAL_RESULT=$(node --input-type=module -e '
     && kindOf({}) === "self"
     && kindOf({ link_url: "https://x.com" }) === "link"
     && kindOf({ link_url: "https://x.com", body_markdown: "b" }).includes("link posts carry no body")
-    && kindOf({ media: [] }).includes("v1.3.0")
-    && kindOf({ media: [{ name: "a", path: "/x" }], link_url: "https://x.com" }).includes("v1.3.0")
-    && kindOf({ poster_path: "/x.png" }).includes("v1.3.0");
+    && kindOf({ media: [] }).includes("media posts are not supported")
+    && kindOf({ media: [{ name: "a", path: "/x" }], link_url: "https://x.com" }).includes("media posts are not supported")
+    && kindOf({ poster_path: "/x.png" }).includes("cannot make video posts");
 
   // t4: createPostSchema bounds: title 1..300, link_url must be http(s)
   const t4 = !createPostSchema.safeParse({ subreddit: "test", title: "x".repeat(301) }).success

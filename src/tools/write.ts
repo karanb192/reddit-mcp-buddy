@@ -61,9 +61,9 @@ export const createPostSchema = z.object({
   spoiler: z.boolean().optional(),
   send_replies: z.boolean().optional().default(true).describe('Send inbox replies for this post'),
   validate_only: z.boolean().optional().default(false).describe('Dry run: check rules, post nothing'),
-  // Inert until v1.3.0: always rejected by kind inference when present.
-  media: z.array(z.any()).optional().describe('Not supported until v1.3.0'),
-  poster_path: z.string().optional().describe('Not supported until v1.3.0'),
+  // Kept in the schema so a call that sends them gets a named refusal, not a post without its media.
+  media: z.array(z.any()).optional().describe('Not supported: media posts cannot be made with this tool'),
+  poster_path: z.string().optional().describe('Not supported: video posts cannot be made with this tool'),
 });
 
 export const addCommentSchema = z.object({
@@ -95,13 +95,13 @@ export function inferPostKind(params: {
   media?: unknown[];
   poster_path?: string;
 }): 'self' | 'link' {
-  // Media first: it is the v1.3.0 surface and always fails in v1.2.0, even
-  // combined with other fields, so the version error wins over combo errors.
+  // Media first: it always fails, even combined with other fields, so this
+  // error wins over combination errors.
   if (params.media !== undefined) {
-    throw new Error('media posts are not supported until v1.3.0; post text or a link, or attach media manually.');
+    throw new Error('media posts are not supported by this tool; post text or a link, or add the media on Reddit yourself.');
   }
   if (params.poster_path !== undefined) {
-    throw new Error('poster_path is not supported until v1.3.0 (it only applies to video posts).');
+    throw new Error('poster_path is not supported: this tool cannot make video posts.');
   }
   if (params.link_url !== undefined && params.body_markdown !== undefined) {
     throw new Error('link posts carry no body: provide body_markdown OR link_url, not both. To share a link with commentary, make a self post and put the link in the body.');
