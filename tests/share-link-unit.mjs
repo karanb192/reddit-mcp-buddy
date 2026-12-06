@@ -120,6 +120,25 @@ assert.equal(requests.length, 1, 'the original spelling stays cached');
   assert.deepEqual(asked, ['u_some-name_1abc', 'u_some-name_1abc']);
 }
 
+// a share link may also land on /u/<name>/comments/
+{
+  const { api: a } = makeApi();
+  mockFetch(() => redirect('https://www.reddit.com/u/some-name/comments/1abc/t/'));
+  assert.equal(await a.resolveShareLink('https://www.reddit.com/r/u_some-name/s/Third1'), 'https://www.reddit.com/u/some-name/comments/1abc/t/');
+}
+
+// getPost reads a full profile post URL itself, in either form (answered from the cache, no request)
+{
+  const { api: a, cache: c } = makeApi();
+  const listing = [{ kind: 'Listing', data: { children: [] } }, { kind: 'Listing', data: { children: [] } }];
+  c.set(CacheManager.createKey('post', 'u_some-name', '1abc', 'best', 50, 3), listing);
+  mockFetch(() => assert.fail('must be served from the cache'));
+  assert.equal(await a.getPost('https://www.reddit.com/user/some-name/comments/1abc/t/'), listing);
+  assert.equal(await a.getPost('https://www.reddit.com/r/u_some-name/comments/1abc/t/'), listing);
+  await assert.rejects(a.getPost('https://example.org/reddit.com/user/some-name/comments/1abc/'), /Invalid post URL format/);
+  c.destroy();
+}
+
 const failures = [
   ['an unknown code redirects to the subreddit page', () => redirect('https://www.reddit.com/r/sideloaded/', 307), /expired or unknown/],
   ['a redirect to another host is refused', () => redirect('https://evil.example/r/x/comments/1/t/'), /redirected away from reddit\.com/],

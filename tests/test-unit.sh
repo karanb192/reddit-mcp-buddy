@@ -617,6 +617,15 @@ URL_PARSER_RESULT=$(node --input-type=module -e "
   tests.push(parse('https://www.reddit.com/r/u_some-name/comments/abc123/title/') === 'u_some-name_abc123');
   tests.push(parse('https://www.reddit.com/user/some-name/comments/abc123/title/') === 'u_some-name_abc123');
   tests.push(parse('https://www.reddit.com/u/spez/comments/abc123') === 'u_spez_abc123');
+  tests.push(parse('reddit.com/user/spez/comments/abc123') === 'u_spez_abc123');
+  // A reddit.com path inside another site's URL is not a Reddit post
+  for (const notReddit of ['https://example.org/reddit.com/user/spez/comments/abc123', 'https://example.org/reddit.com/r/tech/comments/abc123',
+    'https://evil.example/?u=https://www.reddit.com/r/tech/comments/abc123', 'https://reddit.com.evil.example/r/tech/comments/abc123',
+    'https://example.org/redd.it/abc123', 'https://example.org/reddit.com/gallery/abc123']) {
+    let threw = false;
+    try { parse(notReddit); } catch (e) { threw = true; }
+    tests.push(threw);
+  }
 
   // Mobile (NEW)
   tests.push(parse('https://m.reddit.com/r/AskReddit/comments/jkl012/title') === 'AskReddit_jkl012');

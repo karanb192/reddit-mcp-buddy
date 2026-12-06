@@ -139,16 +139,39 @@ const RSS_ENDING_NOTE =
   '(announced for 2026-11-13); this server then needs ' + CREDENTIALS_NEEDED;
 
 /** A subreddit name in a reddit.com path. Profile subreddits (u_<username>) can contain hyphens, like usernames. */
-export const SUBREDDIT_IN_PATH = String.raw`u_[A-Za-z0-9_-]{3,20}|\w+`;
+const SUBREDDIT_IN_PATH = String.raw`u_[A-Za-z0-9_-]{3,20}|\w+`;
 /** A username in a /user/<name>/ or /u/<name>/ path. */
-export const USERNAME_IN_PATH = String.raw`[A-Za-z0-9_-]{3,20}`;
+const USERNAME_IN_PATH = String.raw`[A-Za-z0-9_-]{3,20}`;
 
 const SHARE_LINK_RE = new RegExp(
   String.raw`^(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/(${SUBREDDIT_IN_PATH})\/s\/(\w+)\/?$`, 'i'
 );
 const POST_PATH_RE = new RegExp(
-  String.raw`^\/(?:r\/(?:${SUBREDDIT_IN_PATH})|user\/${USERNAME_IN_PATH})\/comments\/[a-z0-9]+(?:\/|$)`, 'i'
+  String.raw`^\/(?:r\/(${SUBREDDIT_IN_PATH})|(?:user|u)\/(${USERNAME_IN_PATH}))\/comments\/([a-z0-9]+)(?:\/|$)`, 'i'
 );
+
+/**
+ * The subreddit and post id in a reddit.com post path: /r/<sub>/comments/<id>/... or, for a profile post,
+ * /user/<name>/comments/<id>/... (the same post as /r/u_<name>/comments/<id>). Null for any other path.
+ */
+export function parsePostPath(pathname: string): { subreddit: string; id: string } | null {
+  const m = pathname.match(POST_PATH_RE);
+  return m ? { subreddit: m[1] ?? `u_${m[2]}`, id: m[3] } : null;
+}
+
+/** The URL when its host is reddit.com, a subdomain of it, or redd.it; a missing scheme means https. */
+export function parseRedditUrl(url: string): URL | null {
+  const text = url.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  const host = parsed.hostname.toLowerCase();
+  return host === 'reddit.com' || host.endsWith('.reddit.com') || host === 'redd.it' ? parsed : null;
+}
 
 export function matchShareLink(url: string): RegExpMatchArray | null {
   const path = url.trim().split(/[?#]/, 1)[0];
@@ -570,14 +593,10 @@ export class RedditAPI {
     let id: string;
 
     if (postId.includes('/comments/')) {
-      // Full URL format
-      const match = postId.match(new RegExp(String.raw`\/r\/(${SUBREDDIT_IN_PATH})\/comments\/(\w+)`));
-      if (match) {
-        subreddit = match[1];
-        id = match[2];
-      } else {
-        throw new Error('Invalid post URL format');
-      }
+      // A full URL, or a path starting at /r/ or /user/
+      const post = parsePostPath(postId.startsWith('/') ? postId : parseRedditUrl(postId)?.pathname ?? '');
+      if (!post) throw new Error('Invalid post URL format');
+      ({ subreddit, id } = post);
     } else if (postId.includes('_')) {
       // Format: subreddit_postid (or _postid for short URLs like redd.it)
       // Use lastIndexOf to handle subreddits with underscores (e.g. world_news_1abc2d3)
@@ -689,7 +708,7 @@ export class RedditAPI {
       if (target.protocol !== 'https:' || !(host === 'reddit.com' || host.endsWith('.reddit.com'))) {
         throw fail('redirected away from reddit.com');
       }
-      if (!POST_PATH_RE.test(target.pathname)) {
+      if (!parsePostPath(target.pathname)) {
         throw fail('the link is expired or unknown');
       }
       const resolved = `${target.origin}${target.pathname}`;

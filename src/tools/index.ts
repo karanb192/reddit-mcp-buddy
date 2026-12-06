@@ -3,7 +3,7 @@
  */
 
 import { z } from 'zod';
-import { RedditAPI, RSS_UNKNOWN_SCORE, LoggedOutAccessEndedError, CredentialsRequiredError, matchShareLink, SUBREDDIT_IN_PATH, USERNAME_IN_PATH } from '../services/reddit-api.js';
+import { RedditAPI, RSS_UNKNOWN_SCORE, LoggedOutAccessEndedError, CredentialsRequiredError, matchShareLink, parsePostPath, parseRedditUrl } from '../services/reddit-api.js';
 import { ContentProcessor } from '../services/content-processor.js';
 import { RedditListing, RedditPost } from '../types/reddit.types.js';
 import { NsfwMode, resolveIncludeNsfw, hidesNsfw, lockedOut, nsfwHint, nsfwHiddenNote, NSFW_NEVER_MESSAGE, INCLUDE_NSFW_DESCRIPTION } from '../core/nsfw.js';
@@ -981,50 +981,20 @@ export class RedditTools {
    * - URLs with fragments (#comment)
    */
   private extractPostIdFromUrl(url: string): string {
-    // Normalize URL: remove query params and fragments for matching
-    const cleanUrl = url.split('?')[0].split('#')[0];
-
-    // Standard Reddit URL pattern (handles www, old, np, m, or no subdomain)
-    // Matches: reddit.com, www.reddit.com, old.reddit.com, np.reddit.com, m.reddit.com
-    const standardMatch = cleanUrl.match(new RegExp(
-      String.raw`(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/r\/(${SUBREDDIT_IN_PATH})\/comments\/(\w+)`, 'i'
-    ));
-    if (standardMatch) {
-      return `${standardMatch[1]}_${standardMatch[2]}`;
-    }
-
-    // Profile post: reddit.com/user/<name>/comments/id is the same post as /r/u_<name>/comments/id
-    const profileMatch = cleanUrl.match(new RegExp(
-      String.raw`(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/(?:user|u)\/(${USERNAME_IN_PATH})\/comments\/(\w+)`, 'i'
-    ));
-    if (profileMatch) {
-      return `u_${profileMatch[1]}_${profileMatch[2]}`;
-    }
-
-    // Short URL pattern: redd.it/postid
-    const shortMatch = cleanUrl.match(
-      /(?:https?:\/\/)?redd\.it\/(\w+)/i
-    );
-    if (shortMatch) {
-      // For short URLs, we only have the post ID, not the subreddit
-      // Return with empty subreddit marker - caller must handle this
-      return `_${shortMatch[1]}`;
-    }
-
-    // Cross-post or share URL pattern: reddit.com/comments/postid
-    const crosspostMatch = cleanUrl.match(
-      /(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/comments\/(\w+)/i
-    );
-    if (crosspostMatch) {
-      return `_${crosspostMatch[1]}`;
-    }
-
-    // Gallery URL pattern: reddit.com/gallery/postid
-    const galleryMatch = cleanUrl.match(
-      /(?:https?:\/\/)?(?:(?:www|old|np|m|new)\.)?reddit\.com\/gallery\/(\w+)/i
-    );
-    if (galleryMatch) {
-      return `_${galleryMatch[1]}`;
+    // The host is checked first, so a reddit.com path inside another site's URL is not taken for a post.
+    const parsed = parseRedditUrl(url);
+    if (parsed) {
+      if (parsed.hostname.toLowerCase() === 'redd.it') {
+        // redd.it/postid: the subreddit is unknown, so the caller looks it up
+        const short = parsed.pathname.match(/^\/(\w+)\/?$/);
+        if (short) return `_${short[1]}`;
+      } else {
+        const post = parsePostPath(parsed.pathname);
+        if (post) return `${post.subreddit}_${post.id}`;
+        // Cross-post and gallery links carry the id without the subreddit
+        const bare = parsed.pathname.match(/^\/(?:comments|gallery)\/(\w+)(?:\/|$)/i);
+        if (bare) return `_${bare[1]}`;
+      }
     }
 
     throw new Error(
