@@ -241,6 +241,7 @@ The server writes its startup state and errors to stderr. In stdio mode stdout c
    ```
 
 3. GitHub Actions automatically:
+   - Builds the Claude Desktop extension and starts it from its own files (`node scripts/verify-mcpb.mjs`); a bundle that cannot start stops the release
    - Publishes to NPM
    - Creates the GitHub release with the Claude Desktop extension file
    - Publishes to MCP Registry
