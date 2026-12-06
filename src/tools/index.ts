@@ -237,10 +237,10 @@ const MAX_DESTINATION = 4096;
 
 const unescapeMarkdown = (url: string) => url.replace(/\\([\\`*_{}\[\]()#+\-.!~|"'<>])/g, '$1');
 
-/** Index after the spaces and tabs (and at most one line break) starting at i. */
-function skipSpace(text: string, i: number): number {
+/** Index after the spaces and tabs (and at most one line break) starting at i, stopping at limit. */
+function skipSpace(text: string, i: number, limit: number): number {
   let newline = false;
-  while (i < text.length) {
+  while (i < limit) {
     if (text[i] === ' ' || text[i] === '\t') i++;
     else if (text[i] === '\n' && !newline) { newline = true; i++; }
     else break;
@@ -250,18 +250,22 @@ function skipSpace(text: string, i: number): number {
 
 /**
  * Reads "(destination "title")" of a Markdown link from text[i] === '('. Returns the destination and the index
- * after the closing ')', or null when it is not a complete link destination.
+ * after the closing ')', or null when it is not a complete link destination. Longer destinations and titles
+ * than MAX_DESTINATION characters are read as plain text, which keeps hostile input linear.
  */
 function readDestination(text: string, i: number): { url: string; end: number } | null {
-  // Longer destinations and titles are read as plain text, which keeps hostile input linear.
   const limit = Math.min(text.length, i + MAX_DESTINATION);
-  i = skipSpace(text, i + 1);
+  i = skipSpace(text, i + 1, limit);
   let url: string;
   if (text[i] === '<') {
-    const close = text.indexOf('>', i + 1);
-    if (close < 0 || text.slice(i + 1, close).includes('\n')) return null;
-    url = text.slice(i + 1, close);
-    i = close + 1;
+    const from = i + 1;
+    for (i = from; i < limit && text[i] !== '>'; i++) {
+      if (text[i] === '\\') i++;
+      else if (text[i] === '<' || text[i] === '\n') return null;
+    }
+    if (i >= limit) return null;
+    url = text.slice(from, i);
+    i++;
   } else {
     let depth = 0;
     const from = i;
@@ -277,36 +281,39 @@ function readDestination(text: string, i: number): { url: string; end: number } 
     }
     url = text.slice(from, i);
   }
-  i = skipSpace(text, i);
+  i = skipSpace(text, i, limit);
   const opener = text[i];
-  if (opener === '"' || opener === "'" || opener === '(') {
+  if (i < limit && (opener === '"' || opener === "'" || opener === '(')) {
     const closer = opener === '(' ? ')' : opener;
     for (i++; i < limit && text[i] !== closer; i++) if (text[i] === '\\') i++;
     if (i >= limit) return null;
-    i = skipSpace(text, i + 1);
+    i = skipSpace(text, i + 1, limit);
   }
-  return text[i] === ')' ? { url: unescapeMarkdown(url), end: i + 1 } : null;
+  return i < limit && text[i] === ')' ? { url: unescapeMarkdown(url), end: i + 1 } : null;
 }
 
-/** Complete Markdown links [text](destination "title"), in order. Text may hold balanced brackets. */
+/**
+ * Complete Markdown links [text](destination "title"), in order, found left to right as CommonMark does:
+ * each ']' closes the nearest '[', and a link cannot hold another link, so once an inner link is found the
+ * brackets around it are plain text.
+ */
 function markdownLinks(text: string): Array<{ start: number; end: number; url: string }> {
-  // Pair each '[' with its ']' in one pass.
-  const closes = new Map<number, number>();
-  const open: number[] = [];
+  const links = [];
+  const openers: number[] = [];
+  let activeFrom = 0; // openers below this index sit around a link and can no longer start one
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (c === '\\') i++;
-    else if (c === '[') open.push(i);
-    else if (c === ']' && open.length) closes.set(open.pop()!, i);
-  }
-  const links = [];
-  let after = 0;
-  for (const [start, close] of [...closes].sort((x, y) => x[0] - y[0])) {
-    if (start < after || text[close + 1] !== '(') continue;
-    const link = readDestination(text, close + 1);
+    if (c === '\\') { i++; continue; }
+    if (c === '[') { openers.push(i); continue; }
+    if (c !== ']' || openers.length === 0) continue;
+    const start = openers.pop()!;
+    if (openers.length < activeFrom) activeFrom = openers.length;
+    const active = openers.length >= activeFrom;
+    const link = active && text[i + 1] === '(' ? readDestination(text, i + 1) : null;
     if (!link) continue;
     links.push({ start, end: link.end, url: link.url });
-    after = link.end;
+    activeFrom = openers.length;
+    i = link.end - 1;
   }
   return links;
 }

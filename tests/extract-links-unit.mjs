@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { RedditTools, getPostDetailsSchema, extractUrls } from '../dist/tools/index.js';
 
 // ── extractUrls: the link a reader would click on Reddit ─────────────────────
+const LONG = 'https://d.example/' + 'x'.repeat(5000);
 const cases = [
   // bare links lose trailing punctuation (GitHub Flavored Markdown autolink rules)
   ['see https://example.com/a.', ['https://example.com/a']],
@@ -36,6 +37,15 @@ const cases = [
   ['[r/foo](/r/foo) and https://x.example/', ['https://x.example/']],
   ['https://a.example[t](https://b.example)', ['https://a.example', 'https://b.example']],
   ['[a](https://a.example) [b](https://b.example)', ['https://a.example', 'https://b.example']],
+  // a link cannot hold a link: the inner one wins, the outer brackets are text
+  ['[outer [inside](https://inside.example)](https://outside.example)', ['https://inside.example', 'https://outside.example']],
+  ['[a [b](https://b.example) c](https://c.example) [d](https://d.example)', ['https://b.example', 'https://c.example', 'https://d.example']],
+  // escapes inside <destination>
+  ['[site](<https://dest.example/a\\>b!>)', ['https://dest.example/a>b!']],
+  // a destination longer than the scan limit is plain text: the URL in the link text is returned, and so is the
+  // long URL, as a bare link or an <autolink>
+  ['[https://shown.example](' + LONG + ')', ['https://shown.example', LONG]],
+  ['[https://shown.example](<' + LONG + '>)', ['https://shown.example', LONG]],
   // an unclosed destination is plain text with a bare link in it
   ['[t](https://example.org/a.', ['https://example.org/a']],
   // URLs in code are still links the commenter shared
@@ -53,7 +63,7 @@ const cases = [
   ['no links here', []],
   ['', []],
 ];
-for (const [input, want] of cases) assert.deepEqual(extractUrls(input), want, JSON.stringify(input));
+for (const [input, want] of cases) assert.deepEqual(extractUrls(input), want, JSON.stringify(input).slice(0, 120));
 
 // long inputs stay fast (Reddit comments are at most 10000 characters)
 {
@@ -65,6 +75,9 @@ for (const [input, want] of cases) assert.deepEqual(extractUrls(input), want, JS
   extractUrls('[a '.repeat(3000));
   extractUrls('['.repeat(10000));
   extractUrls('[x](' .repeat(2500));
+  extractUrls('[x](<'.repeat(2000));
+  extractUrls('[x](' + ' '.repeat(9990));
+  extractUrls('['.repeat(5000) + '[a](https://a.b)'.repeat(300));
   assert.ok(Date.now() - t < 500, 'linear enough on 10000-character comments');
 }
 
