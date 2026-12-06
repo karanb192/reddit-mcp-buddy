@@ -212,6 +212,80 @@ export function cutText(text: string, max: number): string {
   return text.slice(0, units);
 }
 
+const HTML_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
+// GitHub Flavored Markdown leaves these out of a bare link when they end it.
+const TRAILING_PUNCTUATION = '?!.,:*_~';
+
+/** Drops what Reddit would not count as part of a bare link: trailing punctuation and unmatched closers. */
+function trimBareUrl(url: string): string {
+  const counts: Record<string, number> = { '(': 0, ')': 0, '[': 0, ']': 0, '"': 0, "'": 0 };
+  for (const ch of url) if (ch in counts) counts[ch]++;
+  let end = url.length;
+  while (end > 0) {
+    const last = url[end - 1];
+    const unmatched = (last === ')' && counts[')'] > counts['('])
+      || (last === ']' && counts[']'] > counts['['])
+      || ((last === '"' || last === "'") && counts[last] % 2 === 1);
+    if (!TRAILING_PUNCTUATION.includes(last) && !unmatched) break;
+    if (last in counts) counts[last]--;
+    end--;
+  }
+  return url.slice(0, end);
+}
+
+/** The end of a Markdown link destination: the ')' that closes "](", allowing balanced and escaped parentheses inside. */
+function markdownDestinationEnd(url: string): number {
+  let depth = 0;
+  for (let i = 0; i < url.length; i++) {
+    if (url[i] === '\\') i++;
+    else if (url[i] === '(') depth++;
+    else if (url[i] === ')') {
+      if (depth === 0) return i;
+      depth--;
+    }
+  }
+  return -1;
+}
+
+const unescapeMarkdown = (url: string) => url.replace(/\\([\\`*_{}\[\]()#+\-.!~|])/g, '$1');
+
+/**
+ * The links in a comment as a reader would click them on Reddit: a Markdown link [text](url) gives its
+ * destination, a bare link stops before trailing punctuation, and Reddit's &amp; &lt; &gt; escapes and
+ * Markdown backslash escapes are undone.
+ */
+export function extractUrls(body: string): string[] {
+  const text = body.replace(/&(?:amp|lt|gt);/g, m => HTML_ENTITIES[m]);
+  const urls: string[] = [];
+  const start = /https?:\/\//gi;
+  const rest = /[^\s<>]+/y;
+  let m: RegExpExecArray | null;
+  while ((m = start.exec(text)) !== null) {
+    const from = m.index;
+    rest.lastIndex = from;
+    let raw = rest.exec(text)![0];
+    let url: string;
+    const end = text.slice(Math.max(0, from - 2), from) === '](' ? markdownDestinationEnd(raw) : -1;
+    if (end >= 0) {
+      raw = raw.slice(0, end);
+      url = unescapeMarkdown(raw);
+    } else {
+      // A bare link stops where a Markdown link's destination begins: [https://a](https://b).
+      const label = raw.indexOf('](');
+      if (label >= 0) raw = raw.slice(0, label);
+      url = trimBareUrl(unescapeMarkdown(raw));
+    }
+    start.lastIndex = from + Math.max(raw.length, 1);
+    try {
+      const parsed = new URL(url);
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) urls.push(url);
+    } catch {
+      // Not a URL once trimmed (e.g. "https://" alone): leave it out.
+    }
+  }
+  return urls;
+}
+
 export class RedditTools {
   constructor(private api: RedditAPI, private nsfwMode: NsfwMode = 'ask') {}
 
@@ -542,7 +616,7 @@ export class RedditTools {
         const c = child.data;
         const body = c.body || '';
         if (params.extract_links) {
-          for (const url of body.match(/https?:\/\/[^\s]+/g) || []) links.add(url);
+          for (const url of extractUrls(body)) links.add(url);
         }
         const clipped = cutText(body, maxComment);
         const node: CommentNode = {
