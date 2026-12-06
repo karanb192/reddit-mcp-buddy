@@ -79,6 +79,13 @@ const cases = [
   ['``GET `https://logs.example/?field=`body`&find=](warn)&page=2``', ['https://logs.example/?field=`body`&find=](warn)&page=2``']], // kept as main finds it
   ['Open “`https://docs.example/guide`”.', ['https://docs.example/guide']],
   ['见 `https://docs.example/guide`。', ['https://docs.example/guide']],
+  // <url> that a space interrupts is kept as found
+  ['[report](<https://files.example/Dr. Smith.pdf>)', ['https://files.example/Dr.']],
+  ['[r](<https://files.example/Acme, Inc.pdf>)', ['https://files.example/Acme,']],
+  // after a wrapper's closing run, only closing brackets, quotes and sentence ends count as wrapping
+  ['GET `https://logs.example/?q=`/ HTTP/1.1', ['https://logs.example/?q=`/']],
+  ['`https://logs.example/?q=`_', ['https://logs.example/?q=`_']],
+  ['`https://logs.example/?q=`#x', ['https://logs.example/?q=`#x']],
   // an escaped '<' is text, not the start of <url>
   ['\\<https://logs.example/?q=\\>500\\>', ['https://logs.example/?q=\\>500\\>']],
   ['``GET `https://logs.example/?q=`level`&limit=10 HTTP/1.1``', ['https://logs.example/?q=`level`&limit=10']],

@@ -299,12 +299,10 @@ export function extractUrls(body: string): string[] {
     // `https://x`: backticks right before the URL, not escaped, wrap it as code; it ends at the same run.
     let ticks = 0;
     while (at - ticks > 0 && body[at - ticks - 1] === '`') ticks++;
-    let slashes = 0;
-    while (at - ticks - slashes > 0 && body[at - ticks - slashes - 1] === '\\') slashes++;
-    let wrap = ticks > 0 && slashes % 2 === 0 ? new RegExp(`(?<!\`)\`{${ticks}}(?!\`)`).exec(url) : null;
-    // Only a run followed by nothing but punctuation (”, 。 included) closes the wrapper; with URL text after it,
-    // the backticks are data and the run stays exactly as found.
-    if (wrap && !/^\p{P}*$/u.test(url.slice(wrap.index + ticks))) {
+    let wrap = ticks > 0 && !escaped(body, at - ticks) ? new RegExp(`(?<!\`)\`{${ticks}}(?!\`)`).exec(url) : null;
+    // Only a run followed by nothing but closing brackets, closing quotes or sentence ends (”, 。 included) closes
+    // the wrapper; with anything else after it, the backticks are data and the run stays exactly as found.
+    if (wrap && !/^[\p{Pe}\p{Pf}.,;:!?'"…。、，．！？]*$/u.test(url.slice(wrap.index + ticks))) {
       urls.push(text);
       continue;
     }
@@ -317,7 +315,11 @@ export function extractUrls(body: string): string[] {
       const end = closerAt(url, ')', '(');
       // No ')' in the run: a space ended the destination before its title, so the run is the destination.
       if (end >= 0) url = url.slice(0, end);
-    } else if (body[at - 1] === '<' && !escaped(body, at - 1) && url.includes('>')) {
+    } else if (body[at - 1] === '<' && !escaped(body, at - 1) && !url.includes('>')) {
+      // <url with a space…>: the scan stopped inside the brackets, so nothing here is sentence punctuation.
+      urls.push(text);
+      continue;
+    } else if (body[at - 1] === '<' && !escaped(body, at - 1)) {
       // [text](<url>) is a link destination, where escapes count; a standalone <url> is an autolink, where
       // CommonMark ignores them, so it ends at the first '>'.
       const close = opensDestination(body, at - 1) ? closerAt(url, '>') : url.indexOf('>');
