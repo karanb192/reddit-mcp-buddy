@@ -213,9 +213,8 @@ export function cutText(text: string, max: number): string {
 }
 
 const HTML_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
-// GitHub Flavored Markdown leaves these out of a bare link when they end it; a backslash there is a
-// Markdown line break, not part of the link.
-const TRAILING_PUNCTUATION = '?!.,:*_~\\';
+// GitHub Flavored Markdown leaves these out of a bare link when they end it.
+const TRAILING_PUNCTUATION = '?!.,:*_~';
 
 /** Drops what Reddit would not count as part of a bare link: trailing punctuation and unmatched closers. */
 function trimBareUrl(url: string): string {
@@ -350,21 +349,6 @@ function markdownLinks(text: string): Array<{ start: number; end: number; url: s
   return links;
 }
 
-/**
- * Reference definitions, "[label]: destination" on a line of their own (up to three spaces in), which a
- * [text][label] link elsewhere points to. The destination is explicit; the rest of the line is not a link.
- */
-function referenceDefinitions(text: string): Array<{ start: number; end: number; url: string }> {
-  const defs = [];
-  const def = /^ {0,3}\[(?:[^[\]\\\n]|\\.){1,999}\]:[ \t]*\n?[ \t]*(<[^<>\n]*>|[^\s<]\S*)[^\n]*/gm;
-  let m: RegExpExecArray | null;
-  while ((m = def.exec(text)) !== null) {
-    const raw = m[1].startsWith('<') ? m[1].slice(1, -1) : m[1];
-    defs.push({ start: m.index, end: m.index + m[0].length, url: unescapeMarkdown(raw) });
-  }
-  return defs;
-}
-
 function isWebUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -378,12 +362,12 @@ function isWebUrl(url: string): boolean {
  * The links a comment points to, as a reader would click them on Reddit. A Markdown link [text](url "title")
  * gives its destination whole; its text and title are only shown, so URLs there are not returned. A bare link
  * stops at whitespace, < > or ` and before trailing punctuation; <url> is kept whole. Reddit's &amp; &lt; &gt;
- * escapes and Markdown backslash escapes are undone. URLs in code are returned like any text.
+ * escapes and Markdown backslash escapes are undone. URLs in code are returned like any text. Reference-style
+ * links ([text][label] with a [label]: url line) are not resolved: their URLs are read as bare links.
  */
 export function extractUrls(body: string): string[] {
   const text = body.replace(/\r\n?/g, '\n').replace(/&(?:amp|lt|gt);/g, m => HTML_ENTITIES[m]);
-  const links = [...markdownLinks(text), ...referenceDefinitions(text)].sort((a, b) => a.start - b.start)
-    .filter((link, k, all) => k === 0 || link.start >= all[k - 1].end);
+  const links = markdownLinks(text);
   const urls: string[] = [];
   const start = /https?:\/\//gi;
   let next = 0;
@@ -406,11 +390,11 @@ export function extractUrls(body: string): string[] {
       continue;
     }
     // A bare link ends at whitespace, < > or `, where a Markdown link begins (https://a.com[t](https://b.com)),
-    // and at "](" when the text of an unfinished link is a URL ([https://a.com](unfinished). Each character is
+    // and at "](" or "][" after a URL in link text ([https://a.com](unfinished), [https://a.com][ref]). Each character is
     // read once.
     const bound = next < links.length ? links[next].start : text.length;
     let to = from;
-    while (to < bound && !BARE_LINK_STOP.has(text[to]) && !/\s/.test(text[to]) && !(text[to] === ']' && text[to + 1] === '(')) to++;
+    while (to < bound && !BARE_LINK_STOP.has(text[to]) && !/\s/.test(text[to]) && !(text[to] === ']' && (text[to + 1] === '(' || text[to + 1] === '['))) to++;
     const raw = text.slice(from, to);
     start.lastIndex = to;
     const url = trimBareUrl(unescapeMarkdown(raw));
