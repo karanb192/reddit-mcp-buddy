@@ -27,13 +27,22 @@ try {
   const cli = execFileSync('node', [join(dir, 'dist', 'cli.js'), '--version'], { cwd: home, env, encoding: 'utf8' });
   if (!cli.includes(expected)) throw new Error(`cli.js --version printed "${cli.trim()}", expected ${expected}`);
 
-  const entry = join(dir, manifest.server.entry_point);
+  // Launch it the way Claude Desktop does: the manifest's own command, arguments and environment.
+  // Placeholders for settings the user fills in become empty, as when a user leaves them blank.
+  const config = manifest.server.mcp_config;
+  const fill = value => value.replaceAll('${__dirname}', dir).replace(/\$\{user_config\.[^}]+\}/g, '');
+  const command = config.command === 'node' ? process.execPath : config.command;
+  const args = (config.args || []).map(fill);
+  const serverEnv = { ...env, ...Object.fromEntries(Object.entries(config.env || {}).map(([k, v]) => [k, fill(v)])) };
+
   const replies = await new Promise((done, reject) => {
-    const child = spawn('node', [entry], { cwd: home, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { cwd: home, env: serverEnv, stdio: ['pipe', 'pipe', 'pipe'] });
     const got = new Map();
     let buffer = '';
     let stderr = '';
-    const timer = setTimeout(() => { child.kill(); reject(new Error(`no answer in 20 s. stderr:\n${stderr}`)); }, 20000);
+    const send = m => child.stdin.write(JSON.stringify(m) + '\n');
+    const stop = (error) => { clearTimeout(timer); child.kill(); error ? reject(error) : done(got); };
+    const timer = setTimeout(() => stop(new Error(`no answer in 20 s. stderr:\n${stderr}`)), 20000);
     child.stderr.on('data', d => { stderr += d; });
     child.stdout.on('data', d => {
       buffer += d;
@@ -43,17 +52,22 @@ try {
         buffer = buffer.slice(nl + 1);
         if (!line.trim()) continue;
         const msg = JSON.parse(line);
-        if (msg.id !== undefined) got.set(msg.id, msg);
-        if (got.has(1) && got.has(2)) { clearTimeout(timer); child.kill(); done(got); }
+        if (msg.id === undefined) continue;
+        got.set(msg.id, msg);
+        // The client speaks again only after the server has answered initialize.
+        if (msg.id === 1) {
+          if (!msg.result) return stop(new Error(`initialize failed: ${line}`));
+          send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+          send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+        }
+        if (msg.id === 2) stop();
       }
     });
+    child.on('error', error => stop(new Error(`could not start ${command}: ${error.message}`)));
     child.on('exit', code => {
-      if (!(got.has(1) && got.has(2))) { clearTimeout(timer); reject(new Error(`server exited (${code}) before answering. stderr:\n${stderr}`)); }
+      if (!got.has(2)) stop(new Error(`server exited (${code}) before answering. stderr:\n${stderr}`));
     });
-    const send = m => child.stdin.write(JSON.stringify(m) + '\n');
     send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify-mcpb', version: '0' } } });
-    send({ jsonrpc: '2.0', method: 'notifications/initialized' });
-    send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   });
 
   const server = replies.get(1).result?.serverInfo;
