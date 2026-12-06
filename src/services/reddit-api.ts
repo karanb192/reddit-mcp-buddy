@@ -595,7 +595,7 @@ export class RedditAPI {
 
     if (postId.includes('/comments/')) {
       // A full URL, or a path starting at /r/ or /user/
-      const post = parsePostPath(postId.startsWith('/') ? postId : parseRedditUrl(postId)?.pathname ?? '');
+      const post = parsePostPath((postId.startsWith('/') ? postId.split(/[?#]/, 1)[0] : parseRedditUrl(postId)?.pathname) ?? '');
       if (!post) throw new Error('Invalid post URL format');
       ({ subreddit, id } = post);
     } else if (postId.includes('_')) {

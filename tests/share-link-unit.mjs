@@ -136,6 +136,9 @@ assert.equal(requests.length, 1, 'the original spelling stays cached');
   assert.equal(await a.getPost('https://www.reddit.com/user/some-name/comments/1abc/t/'), listing);
   assert.equal(await a.getPost('https://www.reddit.com/r/u_some-name/comments/1abc/t/'), listing);
   assert.equal(await a.getPost('https://www.reddit.com/r/u_some-name/comments/1abc.json?raw_json=1'), listing);
+  for (const path of ['/r/u_some-name/comments/1abc.json?raw_json=1', '/r/u_some-name/comments/1abc#top', '/user/some-name/comments/1abc/t/?context=3']) {
+    assert.equal(await a.getPost(path), listing, path);
+  }
   await assert.rejects(a.getPost('https://example.org/reddit.com/user/some-name/comments/1abc/'), /Invalid post URL format/);
   c.destroy();
 }
