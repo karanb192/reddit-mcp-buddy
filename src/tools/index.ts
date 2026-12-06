@@ -233,75 +233,130 @@ function trimBareUrl(url: string): string {
   return url.slice(0, end);
 }
 
-/** The end of a Markdown link destination: the ')' that closes "](", allowing balanced and escaped parentheses inside. */
-function markdownDestinationEnd(url: string): number {
-  let depth = 0;
-  for (let i = 0; i < url.length; i++) {
-    if (url[i] === '\\') i++;
-    else if (url[i] === '(') depth++;
-    else if (url[i] === ')') {
-      if (depth === 0) return i;
-      depth--;
-    }
+const MAX_DESTINATION = 4096;
+
+const unescapeMarkdown = (url: string) => url.replace(/\\([\\`*_{}\[\]()#+\-.!~|"'<>])/g, '$1');
+
+/** Index after the spaces and tabs (and at most one line break) starting at i. */
+function skipSpace(text: string, i: number): number {
+  let newline = false;
+  while (i < text.length) {
+    if (text[i] === ' ' || text[i] === '\t') i++;
+    else if (text[i] === '\n' && !newline) { newline = true; i++; }
+    else break;
   }
-  return -1;
+  return i;
 }
 
-const unescapeMarkdown = (url: string) => url.replace(/\\([\\`*_{}\[\]()#+\-.!~|])/g, '$1');
+/**
+ * Reads "(destination "title")" of a Markdown link from text[i] === '('. Returns the destination and the index
+ * after the closing ')', or null when it is not a complete link destination.
+ */
+function readDestination(text: string, i: number): { url: string; end: number } | null {
+  // Longer destinations and titles are read as plain text, which keeps hostile input linear.
+  const limit = Math.min(text.length, i + MAX_DESTINATION);
+  i = skipSpace(text, i + 1);
+  let url: string;
+  if (text[i] === '<') {
+    const close = text.indexOf('>', i + 1);
+    if (close < 0 || text.slice(i + 1, close).includes('\n')) return null;
+    url = text.slice(i + 1, close);
+    i = close + 1;
+  } else {
+    let depth = 0;
+    const from = i;
+    for (; i < limit; i++) {
+      const c = text[i];
+      if (c === '\\') { i++; continue; }
+      if (c <= ' ') break; // CommonMark: a destination has no spaces or control characters
+      if (c === '(') depth++;
+      else if (c === ')') {
+        if (depth === 0) break;
+        depth--;
+      }
+    }
+    url = text.slice(from, i);
+  }
+  i = skipSpace(text, i);
+  const opener = text[i];
+  if (opener === '"' || opener === "'" || opener === '(') {
+    const closer = opener === '(' ? ')' : opener;
+    for (i++; i < limit && text[i] !== closer; i++) if (text[i] === '\\') i++;
+    if (i >= limit) return null;
+    i = skipSpace(text, i + 1);
+  }
+  return text[i] === ')' ? { url: unescapeMarkdown(url), end: i + 1 } : null;
+}
+
+/** Complete Markdown links [text](destination "title"), in order. Text may hold balanced brackets. */
+function markdownLinks(text: string): Array<{ start: number; end: number; url: string }> {
+  // Pair each '[' with its ']' in one pass.
+  const closes = new Map<number, number>();
+  const open: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') i++;
+    else if (c === '[') open.push(i);
+    else if (c === ']' && open.length) closes.set(open.pop()!, i);
+  }
+  const links = [];
+  let after = 0;
+  for (const [start, close] of [...closes].sort((x, y) => x[0] - y[0])) {
+    if (start < after || text[close + 1] !== '(') continue;
+    const link = readDestination(text, close + 1);
+    if (!link) continue;
+    links.push({ start, end: link.end, url: link.url });
+    after = link.end;
+  }
+  return links;
+}
+
+function isWebUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname !== '';
+  } catch {
+    return false;
+  }
+}
 
 /**
- * The links a comment points to, as a reader would click them on Reddit. A Markdown link [text](url) gives
- * its destination; its text is only what is shown, so a URL there is not returned. A bare link stops before
- * trailing punctuation; a link Markdown marks explicitly (a destination, or <url>) is kept whole. Reddit's
- * &amp; &lt; &gt; escapes and Markdown backslash escapes are undone. A link stops at whitespace, < > and `;
- * URLs in code are returned like any text.
+ * The links a comment points to, as a reader would click them on Reddit. A Markdown link [text](url "title")
+ * gives its destination whole; its text and title are only shown, so URLs there are not returned. A bare link
+ * stops at whitespace, < > or ` and before trailing punctuation; <url> is kept whole. Reddit's &amp; &lt; &gt;
+ * escapes and Markdown backslash escapes are undone. URLs in code are returned like any text.
  */
 export function extractUrls(body: string): string[] {
   const text = body.replace(/&(?:amp|lt|gt);/g, m => HTML_ENTITIES[m]);
-
-  // Where Markdown link texts sit, so URLs inside them are skipped.
-  const labels: Array<[number, number]> = [];
-  const label = /\[((?:[^[\]\\]|\\.)*)\]\(/g;
-  let l: RegExpExecArray | null;
-  while ((l = label.exec(text)) !== null) labels.push([l.index + 1, l.index + 1 + l[1].length]);
-  let nextLabel = 0;
-
+  const links = markdownLinks(text);
   const urls: string[] = [];
   const start = /https?:\/\//gi;
   const rest = /[^\s<>`]+/y;
-  const title = /\s+(?:"[^"]*"|'[^']*'|\([^)]*\))\s*\)/y;
+  let next = 0;
   let m: RegExpExecArray | null;
   while ((m = start.exec(text)) !== null) {
     const from = m.index;
-    while (nextLabel < labels.length && labels[nextLabel][1] <= from) nextLabel++;
-    const inLabel = nextLabel < labels.length && labels[nextLabel][0] <= from;
+    while (next < links.length && links[next].end <= from) {
+      if (isWebUrl(links[next].url)) urls.push(links[next].url);
+      next++;
+    }
+    if (next < links.length && links[next].start <= from) {
+      start.lastIndex = links[next].end;
+      continue;
+    }
     rest.lastIndex = from;
     let raw = rest.exec(text)![0];
-    let url: string;
-    const before = text.slice(Math.max(0, from - 2), from);
-    const end = before === '](' ? markdownDestinationEnd(raw) : -1;
-    title.lastIndex = from + raw.length;
-    if (end >= 0) {
-      raw = raw.slice(0, end);
-      url = unescapeMarkdown(raw);
-    } else if ((before === '](' && title.test(text)) || (before.endsWith('<') && text[from + raw.length] === '>')) {
-      // A destination followed by a title, or <url>: Markdown says exactly where the link ends.
-      url = unescapeMarkdown(raw);
-    } else {
-      // A bare link stops where a Markdown link's destination begins: [https://a](https://b).
-      const cut = raw.indexOf('](');
-      if (cut >= 0) raw = raw.slice(0, cut);
-      url = trimBareUrl(unescapeMarkdown(raw));
-    }
-    start.lastIndex = from + Math.max(raw.length, 1);
-    if (inLabel) continue;
-    try {
-      const parsed = new URL(url);
-      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) urls.push(url);
-    } catch {
-      // Not a URL once trimmed (e.g. "https://" alone): leave it out.
-    }
+    // A bare link ends where a Markdown link begins (https://a.com[t](https://b.com)), and at "](" when the
+    // text of an unfinished link is a URL ([https://a.com](unfinished).
+    if (next < links.length && links[next].start < from + raw.length) raw = raw.slice(0, links[next].start - from);
+    const label = raw.indexOf('](');
+    if (label >= 0) raw = raw.slice(0, label);
+    start.lastIndex = from + raw.length;
+    const explicit = text[from - 1] === '<' && text[from + raw.length] === '>';
+    const url = explicit ? unescapeMarkdown(raw) : trimBareUrl(unescapeMarkdown(raw));
+    if (isWebUrl(url)) urls.push(url);
   }
+  for (; next < links.length; next++) if (isWebUrl(links[next].url)) urls.push(links[next].url);
   return urls;
 }
 

@@ -26,6 +26,16 @@ const cases = [
   ['[docs](https://example.org/wow! "title")', ['https://example.org/wow!']],
   ['&lt;https://example.org/wow!&gt;', ['https://example.org/wow!']],
   ['[t](<https://example.org/a.>)', ['https://example.org/a.']],
+  ['[see [manual] https://shown.example](https://dest.example)', ['https://dest.example']],
+  ['[https://shown.example](unfinished', ['https://shown.example']],
+  ['[t](https://dest.example/a "see https://title.example")', ['https://dest.example/a']],
+  ["[t](https://dest.example/a 'see https://title.example')", ['https://dest.example/a']],
+  ['[t](https://dest.example/a (see https://title.example))', ['https://dest.example/a']],
+  ['[t](https://dest.example/a! )', ['https://dest.example/a!']],
+  ['[t](https://d.example/a! "say \\"hi\\"")', ['https://d.example/a!']],
+  ['[r/foo](/r/foo) and https://x.example/', ['https://x.example/']],
+  ['https://a.example[t](https://b.example)', ['https://a.example', 'https://b.example']],
+  ['[a](https://a.example) [b](https://b.example)', ['https://a.example', 'https://b.example']],
   // an unclosed destination is plain text with a bare link in it
   ['[t](https://example.org/a.', ['https://example.org/a']],
   // URLs in code are still links the commenter shared
@@ -53,6 +63,8 @@ for (const [input, want] of cases) assert.deepEqual(extractUrls(input), want, JS
   extractUrls('](https://a.com/' + '('.repeat(9990));
   extractUrls('[' + 'https://a.b '.repeat(800) + '](https://c.d)');
   extractUrls('[a '.repeat(3000));
+  extractUrls('['.repeat(10000));
+  extractUrls('[x](' .repeat(2500));
   assert.ok(Date.now() - t < 500, 'linear enough on 10000-character comments');
 }
 
