@@ -613,6 +613,25 @@ URL_PARSER_RESULT=$(node --input-type=module -e "
   // No-participation (NEW)
   tests.push(parse('https://np.reddit.com/r/news/comments/ghi789/title') === 'news_ghi789');
 
+  // Profile posts: u_ names can hold hyphens, and /user/<name>/ is the same post
+  tests.push(parse('https://www.reddit.com/r/u_some-name/comments/abc123/title/') === 'u_some-name_abc123');
+  tests.push(parse('https://www.reddit.com/user/some-name/comments/abc123/title/') === 'u_some-name_abc123');
+  tests.push(parse('https://www.reddit.com/u/spez/comments/abc123') === 'u_spez_abc123');
+  tests.push(parse('reddit.com/user/spez/comments/abc123') === 'u_spez_abc123');
+  // A format suffix on the id, as in Reddit's own .json URLs
+  tests.push(parse('https://www.reddit.com/r/test/comments/1kfciml.json?raw_json=1') === 'test_1kfciml');
+  tests.push(parse('https://www.reddit.com/r/test/comments/1kfciml/title.json') === 'test_1kfciml');
+  tests.push(parse('https://www.reddit.com/comments/1kfciml.json') === '_1kfciml');
+  tests.push(parse('https://www.reddit.com/user/spez/comments/1kfciml.json') === 'u_spez_1kfciml');
+  // A reddit.com path inside another site's URL is not a Reddit post
+  for (const notReddit of ['https://example.org/reddit.com/user/spez/comments/abc123', 'https://example.org/reddit.com/r/tech/comments/abc123',
+    'https://evil.example/?u=https://www.reddit.com/r/tech/comments/abc123', 'https://reddit.com.evil.example/r/tech/comments/abc123',
+    'https://example.org/redd.it/abc123', 'https://example.org/reddit.com/gallery/abc123']) {
+    let threw = false;
+    try { parse(notReddit); } catch (e) { threw = true; }
+    tests.push(threw);
+  }
+
   // Mobile (NEW)
   tests.push(parse('https://m.reddit.com/r/AskReddit/comments/jkl012/title') === 'AskReddit_jkl012');
 
