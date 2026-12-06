@@ -19,7 +19,17 @@ const cases = [
   ['[w](https://en.wikipedia.org/wiki/Foo_(bar))', ['https://en.wikipedia.org/wiki/Foo_(bar)']],
   ['[w](https://en.wikipedia.org/wiki/Foo_\\(bar\\))', ['https://en.wikipedia.org/wiki/Foo_(bar)']],
   ['[t](https://example.com/a "title")', ['https://example.com/a']],
-  ['[https://a.com](https://b.com/x)', ['https://a.com', 'https://b.com/x']],
+  // the text of a Markdown link is only what is shown: clicking goes to the destination
+  ['[https://a.com](https://b.com/x)', ['https://b.com/x']],
+  ['[see https://a.com here](https://b.com/x) and https://c.com', ['https://b.com/x', 'https://c.com']],
+  // explicit links keep their own punctuation
+  ['[docs](https://example.org/wow! "title")', ['https://example.org/wow!']],
+  ['&lt;https://example.org/wow!&gt;', ['https://example.org/wow!']],
+  ['[t](<https://example.org/a.>)', ['https://example.org/a.']],
+  // an unclosed destination is plain text with a bare link in it
+  ['[t](https://example.org/a.', ['https://example.org/a']],
+  // URLs in code are still links the commenter shared
+  ['`curl https://api.example.com/v1`', ['https://api.example.com/v1']],
   // Reddit's HTML escapes and Markdown backslash escapes are undone
   ['&lt;https://example.com/a&gt;', ['https://example.com/a']],
   ['https://example.com/?a=1&amp;b=2', ['https://example.com/?a=1&b=2']],
@@ -41,6 +51,8 @@ for (const [input, want] of cases) assert.deepEqual(extractUrls(input), want, JS
   extractUrls('https://a.com/' + ')'.repeat(10000));
   extractUrls('[https://a.b](https://a.b)'.repeat(400));
   extractUrls('](https://a.com/' + '('.repeat(9990));
+  extractUrls('[' + 'https://a.b '.repeat(800) + '](https://c.d)');
+  extractUrls('[a '.repeat(3000));
   assert.ok(Date.now() - t < 500, 'linear enough on 10000-character comments');
 }
 

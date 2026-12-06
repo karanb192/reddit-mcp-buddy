@@ -250,32 +250,51 @@ function markdownDestinationEnd(url: string): number {
 const unescapeMarkdown = (url: string) => url.replace(/\\([\\`*_{}\[\]()#+\-.!~|])/g, '$1');
 
 /**
- * The links in a comment as a reader would click them on Reddit: a Markdown link [text](url) gives its
- * destination, a bare link stops before trailing punctuation, and Reddit's &amp; &lt; &gt; escapes and
- * Markdown backslash escapes are undone.
+ * The links a comment points to, as a reader would click them on Reddit. A Markdown link [text](url) gives
+ * its destination; its text is only what is shown, so a URL there is not returned. A bare link stops before
+ * trailing punctuation; a link Markdown marks explicitly (a destination, or <url>) is kept whole. Reddit's
+ * &amp; &lt; &gt; escapes and Markdown backslash escapes are undone. A link stops at whitespace, < > and `;
+ * URLs in code are returned like any text.
  */
 export function extractUrls(body: string): string[] {
   const text = body.replace(/&(?:amp|lt|gt);/g, m => HTML_ENTITIES[m]);
+
+  // Where Markdown link texts sit, so URLs inside them are skipped.
+  const labels: Array<[number, number]> = [];
+  const label = /\[((?:[^[\]\\]|\\.)*)\]\(/g;
+  let l: RegExpExecArray | null;
+  while ((l = label.exec(text)) !== null) labels.push([l.index + 1, l.index + 1 + l[1].length]);
+  let nextLabel = 0;
+
   const urls: string[] = [];
   const start = /https?:\/\//gi;
-  const rest = /[^\s<>]+/y;
+  const rest = /[^\s<>`]+/y;
+  const title = /\s+(?:"[^"]*"|'[^']*'|\([^)]*\))\s*\)/y;
   let m: RegExpExecArray | null;
   while ((m = start.exec(text)) !== null) {
     const from = m.index;
+    while (nextLabel < labels.length && labels[nextLabel][1] <= from) nextLabel++;
+    const inLabel = nextLabel < labels.length && labels[nextLabel][0] <= from;
     rest.lastIndex = from;
     let raw = rest.exec(text)![0];
     let url: string;
-    const end = text.slice(Math.max(0, from - 2), from) === '](' ? markdownDestinationEnd(raw) : -1;
+    const before = text.slice(Math.max(0, from - 2), from);
+    const end = before === '](' ? markdownDestinationEnd(raw) : -1;
+    title.lastIndex = from + raw.length;
     if (end >= 0) {
       raw = raw.slice(0, end);
       url = unescapeMarkdown(raw);
+    } else if ((before === '](' && title.test(text)) || (before.endsWith('<') && text[from + raw.length] === '>')) {
+      // A destination followed by a title, or <url>: Markdown says exactly where the link ends.
+      url = unescapeMarkdown(raw);
     } else {
       // A bare link stops where a Markdown link's destination begins: [https://a](https://b).
-      const label = raw.indexOf('](');
-      if (label >= 0) raw = raw.slice(0, label);
+      const cut = raw.indexOf('](');
+      if (cut >= 0) raw = raw.slice(0, cut);
       url = trimBareUrl(unescapeMarkdown(raw));
     }
     start.lastIndex = from + Math.max(raw.length, 1);
+    if (inLabel) continue;
     try {
       const parsed = new URL(url);
       if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) urls.push(url);
