@@ -255,6 +255,13 @@ function linkTextEnd(url: string): number {
   return -1;
 }
 
+/** Whether the character at i is escaped by an odd number of backslashes before it. */
+function escaped(body: string, i: number): boolean {
+  let slashes = 0;
+  while (i - slashes > 0 && body[i - slashes - 1] === '\\') slashes++;
+  return slashes % 2 === 1;
+}
+
 /** Whether "](" comes right before position i, past the spaces and one line break a destination allows. */
 function opensDestination(body: string, i: number): boolean {
   let k = i;
@@ -268,13 +275,16 @@ function opensDestination(body: string, i: number): boolean {
 
 /**
  * The URLs in a comment: every run main's scan finds (http:// or https:// up to whitespace), cut only where
- * Markdown or a sentence added characters to it. A Markdown link [text](url) gives its destination without
- * the closing ')' (a destination ended by a space, before a title, is kept whole); <url> ends at its '>'; a URL
- * in link text ends at the ']' that closes it; `https://x` ends at its closing backticks; after any other backtick on
- * the line the URL may be code, which is literal, so its punctuation is kept; any other URL drops what
- * GFM leaves out of a bare link (a full stop, a closing bracket it did not open). Escaped characters never end
- * a link. When a cut would leave only the scheme, the run is kept as found, so every URL main's scan finds is
- * still returned, at most shortened.
+ * Markdown or a sentence added characters to it:
+ * - a Markdown destination [text](url) loses its closing ')' (escapes and balanced parentheses stay inside);
+ *   one that a space ends, before its title, is kept whole;
+ * - <url> ends at its first '>' (in [text](<url>), at the first unescaped one);
+ * - a URL in link text ends at the ']' that closes it, and the destination after it is read as its own URL;
+ * - `https://x` ends at its closing backticks when only punctuation follows them;
+ * - after any other backtick on the line the URL may be code, which is literal, so nothing is trimmed;
+ * - otherwise the URL drops what GFM leaves out of a bare link (a full stop, a closing bracket it did not open).
+ * A cut that would leave only the scheme keeps the run, so every URL main's scan finds is still returned, at
+ * most shortened.
  */
 export function extractUrls(body: string): string[] {
   const urls: string[] = [];
@@ -292,8 +302,12 @@ export function extractUrls(body: string): string[] {
     let slashes = 0;
     while (at - ticks - slashes > 0 && body[at - ticks - slashes - 1] === '\\') slashes++;
     let wrap = ticks > 0 && slashes % 2 === 0 ? new RegExp(`(?<!\`)\`{${ticks}}(?!\`)`).exec(url) : null;
-    // Only a run followed by nothing but punctuation closes the wrapper; with URL text after it, it is data.
-    if (wrap && !/^[?!.,:;*'")\]]*$/.test(url.slice(wrap.index + ticks))) wrap = null;
+    // Only a run followed by nothing but punctuation (”, 。 included) closes the wrapper; with URL text after it,
+    // the backticks are data and the run stays exactly as found.
+    if (wrap && !/^\p{P}*$/u.test(url.slice(wrap.index + ticks))) {
+      urls.push(text);
+      continue;
+    }
     // Any other backtick earlier on the line may open code around the URL, and code is literal: keep the run.
     const lineStart = body.lastIndexOf('\n', at - 1) + 1;
     const maybeCode = !wrap && body.slice(lineStart, at).includes('`');
@@ -303,7 +317,7 @@ export function extractUrls(body: string): string[] {
       const end = closerAt(url, ')', '(');
       // No ')' in the run: a space ended the destination before its title, so the run is the destination.
       if (end >= 0) url = url.slice(0, end);
-    } else if (body[at - 1] === '<' && url.includes('>')) {
+    } else if (body[at - 1] === '<' && !escaped(body, at - 1) && url.includes('>')) {
       // [text](<url>) is a link destination, where escapes count; a standalone <url> is an autolink, where
       // CommonMark ignores them, so it ends at the first '>'.
       const close = opensDestination(body, at - 1) ? closerAt(url, '>') : url.indexOf('>');

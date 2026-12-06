@@ -76,6 +76,11 @@ const cases = [
   ['[t](<https://docs.example/a\\>b>)', ['https://docs.example/a\\>b']],
   ['[t](' + ' '.repeat(70) + '<https://docs.example/a\\>b>)', ['https://docs.example/a\\>b']],
   // backticks with URL text after them are data, not a closing wrapper
+  ['``GET `https://logs.example/?field=`body`&find=](warn)&page=2``', ['https://logs.example/?field=`body`&find=](warn)&page=2``']], // kept as main finds it
+  ['Open “`https://docs.example/guide`”.', ['https://docs.example/guide']],
+  ['见 `https://docs.example/guide`。', ['https://docs.example/guide']],
+  // an escaped '<' is text, not the start of <url>
+  ['\\<https://logs.example/?q=\\>500\\>', ['https://logs.example/?q=\\>500\\>']],
   ['``GET `https://logs.example/?q=`level`&limit=10 HTTP/1.1``', ['https://logs.example/?q=`level`&limit=10']],
   ['`https://api.example/${ids.join(`,`)}/items`', ['https://api.example/${ids.join(`,`)}/items`']],
   // a backtick is dropped only when it closes inline code
