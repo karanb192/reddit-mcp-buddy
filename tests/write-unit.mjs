@@ -423,9 +423,19 @@ const confirm = { elicit: async () => 'confirmed' };
   t('C8 neither body nor link is self (empty self post)', kindOf({}) === 'self');
   t('C9 link only is link', kindOf({ link_url: 'https://x.com' }) === 'link');
   t('C10 link plus body is a named error', kindOf({ link_url: 'https://x.com', body_markdown: 'b' }).includes('link posts carry no body'));
-  t('C11 media is a v1.3.0 rejection', kindOf({ media: [] }).includes('v1.3.0'));
-  t('C12 media wins over combo errors (version error first)', kindOf({ media: [{}], link_url: 'https://x.com', body_markdown: 'b' }).includes('v1.3.0'));
-  t('C13 poster_path is a v1.3.0 rejection', kindOf({ poster_path: '/x.png' }).includes('v1.3.0') && kindOf({ poster_path: '/x.png', body_markdown: 'b' }).includes('v1.3.0'));
+  // The exact approved wording: any new promise (a version, a date, "soon") fails here.
+  t('C10b media messages are the approved wording', JSON.stringify([
+    kindOf({ media: [] }), kindOf({ poster_path: '/x.png' }),
+    createPostSchema.shape.media.description, createPostSchema.shape.poster_path.description,
+  ]) === JSON.stringify([
+    'err:media posts are not supported by this tool; post text or a link, or add the media on Reddit yourself.',
+    'err:poster_path is not supported: this tool cannot make video posts.',
+    'Not supported: media posts cannot be made with this tool',
+    'Not supported: video posts cannot be made with this tool',
+  ]));
+  t('C11 media is refused by name', kindOf({ media: [] }).includes('media posts are not supported'));
+  t('C12 media wins over combo errors (media error first)', kindOf({ media: [{}], link_url: 'https://x.com', body_markdown: 'b' }).includes('media posts are not supported'));
+  t('C13 poster_path is refused by name', kindOf({ poster_path: '/x.png' }).includes('cannot make video posts') && kindOf({ poster_path: '/x.png', body_markdown: 'b' }).includes('cannot make video posts'));
 
   // create_post schema bounds and defaults
   const base = { subreddit: 'test', title: 't' };
