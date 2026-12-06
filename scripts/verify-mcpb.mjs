@@ -25,9 +25,14 @@ try {
   const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
   if (manifest.version !== expected) throw new Error(`manifest.json says ${manifest.version}, package.json says ${expected}`);
 
-  const cli = execFileSync('node', [join(dir, 'dist', 'cli.js'), '--version'], { cwd: home, env, encoding: 'utf8' });
-  const printed = cli.match(/\bv?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?!\S)/)?.[1];
-  if (printed !== expected) throw new Error(`cli.js --version printed "${cli.trim()}", expected ${expected}`);
+  let cli;
+  try {
+    cli = execFileSync(process.execPath, [join(dir, 'dist', 'cli.js'), '--version'], { cwd: home, env, encoding: 'utf8', timeout: timeoutMs });
+  } catch (error) {
+    if (error.code === 'ETIMEDOUT') throw new Error(`cli.js --version gave no answer in ${timeoutMs / 1000} s`);
+    throw error;
+  }
+  if (cli.trim() !== `Reddit MCP Buddy v${expected}`) throw new Error(`cli.js --version printed "${cli.trim()}", expected "Reddit MCP Buddy v${expected}"`);
 
   // Launch it the way Claude Desktop does: the manifest's own command, arguments and environment.
   // A setting takes its declared default, or stays empty as when the user leaves it blank. A placeholder

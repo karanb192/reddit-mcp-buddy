@@ -36,7 +36,7 @@ process.stdin.on('data', d => {
   }
 });`;
 
-function bundle(name, { manifest = {}, index = server(version), cli = `console.log('v${version}')` } = {}) {
+function bundle(name, { manifest = {}, index = server(version), cli = `console.log('Reddit MCP Buddy v${version}')` } = {}) {
   const dir = join(work, name);
   mkdirSync(join(dir, 'dist'), { recursive: true });
   const m = {
@@ -61,8 +61,10 @@ try {
 
   const broken = [
     ['wrong manifest version', { manifest: { version: '0.0.0' } }, /manifest\.json says 0\.0\.0/],
-    ['cli prints another version', { cli: "console.log('v0.0.0')" }, /cli\.js --version printed/],
-    ['cli prints a prerelease of the version', { cli: `console.log('v${version}-beta.1')` }, /cli\.js --version printed/],
+    ['cli prints another version', { cli: "console.log('Reddit MCP Buddy v0.0.0')" }, /cli\.js --version printed/],
+    ['cli prints a prerelease of the version', { cli: `console.log('Reddit MCP Buddy v${version}-beta.1')` }, /cli\.js --version printed/],
+    ['cli prints another version with ours as build metadata', { cli: `console.log('Reddit MCP Buddy v2.0.0-rc.1+${version}')` }, /cli\.js --version printed/],
+    ['cli hangs on --version', { cli: 'setInterval(() => {}, 1000);' }, /--version gave no answer in 2 s/],
     ['setting default missing', { manifest: { user_config: { mode: { type: 'string' } } } }, /exited|before answering/],
     ['missing dependency', { index: "import 'not-installed-anywhere';" }, /exited|before answering/],
     ['typo in launch args', { manifest: { server: { type: 'node', entry_point: 'dist/index.js', mcp_config: { command: 'node', args: ['${__dirname}/dist/indx.js'] } } } }, /exited|before answering/],
