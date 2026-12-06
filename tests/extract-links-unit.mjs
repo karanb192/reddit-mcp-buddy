@@ -67,6 +67,20 @@ const cases = [
   ['[https://shown.example/path][guide]', ['https://shown.example/path']],
   // inside <url> a backslash is part of the link
   ['<https://one.example/?pattern=\\*>', ['https://one.example/?pattern=\\*']],
+  // '>' belongs to a bare link (Reddit sends it as &gt;); only <url> ends at '>'
+  ['https://shop.example/search?filter=price>50', ['https://shop.example/search?filter=price>50']],
+  ['https://shop.example/search?filter=price&gt;50 ok', ['https://shop.example/search?filter=price>50']],
+  ['https://files.example/a>b', ['https://files.example/a>b']],
+  // a bare link wins unless the brackets around it really form a link
+  ['[edit: try https://api.example/search?q=[status](open) for the list]', ['https://api.example/search?q=[status](open)']],
+  ['[ stray and https://api.example/?q=[a](b) here', ['https://api.example/?q=[a](b)']],
+  // www. links, as GFM makes them
+  ['See www.example.com/guide.', ['http://www.example.com/guide']],
+  ['[w](https://a.example) and www.b.example', ['https://a.example', 'http://www.b.example']],
+  // not a link inside a word
+  ['git+https://github.com/example/lib.git', []],
+  ['view-source:https://e.example/path', []],
+  ['x(https://e.example/a) *https://e.example/b* "https://e.example/c"', ['https://e.example/a', 'https://e.example/b', 'https://e.example/c']],
   // any escaped ASCII punctuation stands for itself
   ['[docs](https://e.example/search\\?q=x)', ['https://e.example/search?q=x']],
   ['[docs](<https://e.example/search\\?q=x\\&y=1>)', ['https://e.example/search?q=x&y=1']],

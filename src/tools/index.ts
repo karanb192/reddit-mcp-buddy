@@ -235,7 +235,7 @@ function trimBareUrl(url: string): string {
 
 // CommonMark lets parsers limit nested parentheses in a destination; cmark, its reference parser, uses 32.
 const MAX_PAREN_DEPTH = 32;
-const BARE_LINK_STOP = new Set(['<', '>', '`']);
+const BARE_LINK_STOP = new Set(['<', '`']);
 // <https://...>: CommonMark autolinks bind tighter than link brackets, and they end at the first '>'.
 const AUTOLINK = /<(https?:\/\/[^\s<>]*)>/iy;
 const BLANK_LINE = /\n[ \t]*\n/y;
@@ -318,18 +318,45 @@ function readDestination(text: string, i: number, lastIndexOf: (ch: string) => n
   return i < limit && text[i] === ')' ? { url: decodeDestination(url), end: i + 1 } : null;
 }
 
+// GFM recognises a bare link at the start of a line, after whitespace, or after * _ ~ (, never inside a word
+// (git+https://..., view-source:https://...). '[' and '"' are allowed too, for URLs in link text and quotes.
+const BARE_START = /(?:https?:\/\/|www\.)/iy;
+const BARE_BOUNDARY = /[A-Za-z0-9+.\-:/@]/;
+
+/** Length of the bare link starting at i (http://, https:// or www.), or 0 when none starts there. */
+function bareLinkAt(text: string, i: number, insideLinkText: boolean): number {
+  if (i > 0 && BARE_BOUNDARY.test(text[i - 1])) return 0;
+  BARE_START.lastIndex = i;
+  if (!BARE_START.test(text)) return 0;
+  let to = i;
+  let open = 0; // '[' the URL opens itself, as in ?filter[price][min]=5
+  for (; to < text.length && !BARE_LINK_STOP.has(text[to]) && !/\s/.test(text[to]); to++) {
+    if (escapesNext(text, to)) { to++; continue; }
+    if (text[to] === '[') open++;
+    else if (text[to] === ']') {
+      if (open > 0) open--;
+      // The ']' that ends the link text around this URL: [https://a.com](https://b.com), [https://a.com][ref]
+      else if (insideLinkText && (text[to + 1] === '(' || text[to + 1] === '[')) break;
+    }
+  }
+  return to - i;
+}
+
+type Found = { start: number; url: string; bare: boolean };
+
 /**
- * Complete Markdown links [text](destination "title"), in order, found left to right as CommonMark does:
- * each ']' closes the nearest '[', and a link cannot hold another link, so once an inner link is found the
- * brackets around it are plain text.
+ * Everything that can be a link, left to right as CommonMark and GFM read it: <url> autolinks, inline links
+ * [text](destination "title"), and bare links. A ']' closes the nearest '['; a link cannot hold another link,
+ * so once an inner link is found the brackets around it are plain text; the text of a link is only shown, so
+ * links found inside it are dropped. A blank line ends the paragraph and any brackets left open in it.
  */
-function markdownLinks(text: string): Array<{ start: number; end: number; url: string }> {
+function findLinks(text: string): Found[] {
   const last = new Map<string, number>();
   const lastIndexOf = (ch: string) => {
     if (!last.has(ch)) last.set(ch, text.lastIndexOf(ch));
     return last.get(ch)!;
   };
-  const links = [];
+  const found: Found[] = [];
   const openers: number[] = [];
   let activeFrom = 0; // openers below this index sit around a link and can no longer start one
   for (let i = 0; i < text.length; i++) {
@@ -337,18 +364,21 @@ function markdownLinks(text: string): Array<{ start: number; end: number; url: s
     if (escapesNext(text, i)) { i++; continue; }
     if (c === '<') {
       const auto = autolinkAt(text, i);
-      if (auto !== null) i += auto.length + 1;
+      if (auto !== null) {
+        found.push({ start: i, url: auto, bare: false }); // kept exactly as written
+        i += auto.length + 1;
+      }
       continue;
     }
     if (c === '\n' && blankLineAt(text, i)) {
-      // A blank line ends the paragraph: brackets left open there are plain text.
       openers.length = 0;
       activeFrom = 0;
       continue;
     }
-    if (openers.length === 0 && (c === 'h' || c === 'H') && /^https?:\/\//i.test(text.slice(i, i + 8))) {
-      // A bare URL outside link text runs to whitespace or '<', brackets included (?q=[a](b)&p=2), as in GFM.
-      while (i + 1 < text.length && !/[\s<]/.test(text[i + 1])) i++;
+    const bare = bareLinkAt(text, i, openers.length > 0);
+    if (bare > 0) {
+      found.push({ start: i, url: text.slice(i, i + bare), bare: true });
+      i += bare - 1;
       continue;
     }
     if (c === '[') { openers.push(i); continue; }
@@ -358,11 +388,12 @@ function markdownLinks(text: string): Array<{ start: number; end: number; url: s
     if (!active) activeFrom = openers.length;
     const link = active && text[i + 1] === '(' ? readDestination(text, i + 1, lastIndexOf) : null;
     if (!link) continue;
-    links.push({ start, end: link.end, url: link.url });
+    while (found.length && found[found.length - 1].start > start) found.pop(); // inside the link text
+    found.push({ start, url: link.url, bare: false });
     activeFrom = openers.length;
     i = link.end - 1;
   }
-  return links;
+  return found;
 }
 
 const NAMED_REFERENCES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
@@ -394,54 +425,19 @@ function isWebUrl(url: string): boolean {
 /**
  * The links a comment points to, as a reader would click them on Reddit. A Markdown link [text](url "title")
  * gives its destination whole; its text and title are only shown, so URLs there are not returned. A bare link
- * stops at whitespace, < > or ` and before trailing punctuation; <url> is kept whole. Reddit's &amp; &lt; &gt;
+ * (http://, https:// or www., not inside a word) stops at whitespace, < or ` and before trailing punctuation;
+ * <url> is kept whole. Reddit's &amp; &lt; &gt;
  * escapes and Markdown backslash escapes are undone. URLs in code are returned like any text. Reference-style
  * links ([text][label] with a [label]: url line) are not resolved: their URLs are read as bare links.
  */
 export function extractUrls(body: string): string[] {
   const text = body.replace(/\r\n?/g, '\n').replace(/&(?:amp|lt|gt);/g, m => HTML_ENTITIES[m]);
-  const links = markdownLinks(text);
   const urls: string[] = [];
-  const start = /https?:\/\//gi;
-  let next = 0;
-  let m: RegExpExecArray | null;
-  while ((m = start.exec(text)) !== null) {
-    const from = m.index;
-    while (next < links.length && links[next].end <= from) {
-      if (isWebUrl(links[next].url)) urls.push(links[next].url);
-      next++;
-    }
-    if (next < links.length && links[next].start <= from) {
-      start.lastIndex = links[next].end;
-      continue;
-    }
-    const auto = text[from - 1] === '<' ? autolinkAt(text, from - 1) : null;
-    if (auto !== null) {
-      start.lastIndex = from + auto.length + 1;
-      // Backslash escapes do not apply inside an autolink: its text is the link as written.
-      if (isWebUrl(auto)) urls.push(auto);
-      continue;
-    }
-    // A bare link ends at whitespace, < > or `, where a Markdown link begins (https://a.com[t](https://b.com)),
-    // and at a "](" or "][" whose ']' closes link text around the URL ([https://a.com](unfinished),
-    // [https://a.com][ref]); brackets the URL opens itself stay in it. Each character is
-    // read once.
-    const bound = next < links.length ? links[next].start : text.length;
-    let to = from;
-    let open = 0; // '[' inside the URL itself, as in ?filter[price][min]=5
-    for (; to < bound && !BARE_LINK_STOP.has(text[to]) && !/\s/.test(text[to]); to++) {
-      if (text[to] === '[') open++;
-      else if (text[to] === ']') {
-        if (open > 0) open--;
-        else if (text[to + 1] === '(' || text[to + 1] === '[') break; // closes link text around the URL
-      }
-    }
-    const raw = text.slice(from, to);
-    start.lastIndex = to;
-    const url = trimBareUrl(unescapeMarkdown(raw));
+  for (const link of findLinks(text)) {
+    let url = link.bare ? trimBareUrl(unescapeMarkdown(link.url)) : link.url;
+    if (link.bare && /^www\./i.test(url)) url = `http://${url}`;
     if (isWebUrl(url)) urls.push(url);
   }
-  for (; next < links.length; next++) if (isWebUrl(links[next].url)) urls.push(links[next].url);
   return urls;
 }
 
