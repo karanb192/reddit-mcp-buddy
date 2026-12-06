@@ -51,6 +51,9 @@ jobs:
           ls -lh reddit-mcp-buddy.mcpb
           echo "✅ All build artifacts ready"
 
+      - name: Start the .mcpb from its own files
+        run: node scripts/verify-mcpb.mjs reddit-mcp-buddy.mcpb
+
       - name: Extract version from tag
         id: get_version
         run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT

@@ -1,0 +1,69 @@
+#!/usr/bin/env node
+// Starts the built Desktop Extension the way Claude Desktop does: unpacked in an empty folder,
+// with nothing from the repo around it. A bundle missing its dependencies fails here, not on a
+// user's machine. Usage: node scripts/verify-mcpb.mjs [path/to/reddit-mcp-buddy.mcpb]
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const bundle = resolve(process.argv[2] || 'reddit-mcp-buddy.mcpb');
+const expected = JSON.parse(readFileSync('package.json', 'utf8')).version;
+const dir = mkdtempSync(join(tmpdir(), 'mcpb-verify-'));
+const home = mkdtempSync(join(tmpdir(), 'mcpb-home-'));
+// No REDDIT_* variables and an empty HOME, so nothing from this machine's setup is read.
+const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home };
+
+function fail(message) {
+  console.error(`❌ ${message}`);
+  process.exitCode = 1;
+}
+
+try {
+  execFileSync('unzip', ['-q', bundle, '-d', dir]);
+  const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
+  if (manifest.version !== expected) throw new Error(`manifest.json says ${manifest.version}, package.json says ${expected}`);
+
+  const cli = execFileSync('node', [join(dir, 'dist', 'cli.js'), '--version'], { cwd: home, env, encoding: 'utf8' });
+  if (!cli.includes(expected)) throw new Error(`cli.js --version printed "${cli.trim()}", expected ${expected}`);
+
+  const entry = join(dir, manifest.server.entry_point);
+  const replies = await new Promise((done, reject) => {
+    const child = spawn('node', [entry], { cwd: home, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const got = new Map();
+    let buffer = '';
+    let stderr = '';
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`no answer in 20 s. stderr:\n${stderr}`)); }, 20000);
+    child.stderr.on('data', d => { stderr += d; });
+    child.stdout.on('data', d => {
+      buffer += d;
+      let nl;
+      while ((nl = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.id !== undefined) got.set(msg.id, msg);
+        if (got.has(1) && got.has(2)) { clearTimeout(timer); child.kill(); done(got); }
+      }
+    });
+    child.on('exit', code => {
+      if (!(got.has(1) && got.has(2))) { clearTimeout(timer); reject(new Error(`server exited (${code}) before answering. stderr:\n${stderr}`)); }
+    });
+    const send = m => child.stdin.write(JSON.stringify(m) + '\n');
+    send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify-mcpb', version: '0' } } });
+    send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  });
+
+  const server = replies.get(1).result?.serverInfo;
+  if (server?.version !== expected) throw new Error(`initialize reported ${JSON.stringify(server)}, expected version ${expected}`);
+  const tools = (replies.get(2).result?.tools || []).map(t => t.name);
+  if (!tools.includes('get_post_details')) throw new Error(`tools/list returned ${JSON.stringify(tools)}`);
+  console.log(`✅ ${bundle} starts on its own: v${expected}, ${tools.length} tools`);
+} catch (error) {
+  fail(error.message);
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true });
+}

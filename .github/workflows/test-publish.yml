@@ -147,6 +147,10 @@ jobs:
           fi
           ls -lh reddit-mcp-buddy.mcpb
           echo "✅ Desktop extension build verified"
+
+      - name: Start the .mcpb from its own files
+        run: |
+          node scripts/verify-mcpb.mjs reddit-mcp-buddy.mcpb
           rm reddit-mcp-buddy.mcpb
 
       - name: Summary
@@ -162,7 +166,7 @@ jobs:
           echo "- ✅ NPM publish (dry run) successful" >> $GITHUB_STEP_SUMMARY
           echo "- ✅ MCP Publisher CLI installed" >> $GITHUB_STEP_SUMMARY
           echo "- ✅ Build artifacts validated" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Desktop extension (.mcpb) built" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Desktop extension (.mcpb) built and started from its own files" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### 📝 Next Steps" >> $GITHUB_STEP_SUMMARY
           echo "1. Configure npm Trusted Publisher on npmjs.com" >> $GITHUB_STEP_SUMMARY
