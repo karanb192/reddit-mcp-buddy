@@ -300,9 +300,9 @@ export function extractUrls(body: string): string[] {
     let ticks = 0;
     while (at - ticks > 0 && body[at - ticks - 1] === '`') ticks++;
     let wrap = ticks > 0 && !escaped(body, at - ticks) ? new RegExp(`(?<!\`)\`{${ticks}}(?!\`)`).exec(url) : null;
-    // Only a run followed by nothing but closing brackets, closing quotes or sentence ends (”, 。 included) closes
+    // Only a run followed by nothing but closing brackets, quotes or sentence ends in any script (”, 。, । included) closes
     // the wrapper; with anything else after it, the backticks are data and the run stays exactly as found.
-    if (wrap && !/^[\p{Pe}\p{Pf}.,;:!?'"…。、，．！？]*$/u.test(url.slice(wrap.index + ticks))) {
+    if (wrap && !/^[\p{Pe}\p{Pf}\p{Terminal_Punctuation}\p{Quotation_Mark}…]*$/u.test(url.slice(wrap.index + ticks))) {
       urls.push(text);
       continue;
     }
@@ -321,9 +321,17 @@ export function extractUrls(body: string): string[] {
       continue;
     } else if (body[at - 1] === '<' && !escaped(body, at - 1)) {
       // [text](<url>) is a link destination, where escapes count; a standalone <url> is an autolink, where
-      // CommonMark ignores them, so it ends at the first '>'.
+      // CommonMark ignores them, so it ends at the first '>'. A '<' before that closer means this is no <url>.
       const close = opensDestination(body, at - 1) ? closerAt(url, '>') : url.indexOf('>');
-      if (close >= 0) url = url.slice(0, close);
+      if (close < 0 || url.slice(0, close).includes('<')) {
+        urls.push(text);
+        continue;
+      }
+      // <https://a>,<https://b>: the rest of the run may hold more autolinks.
+      const rest = url.slice(close + 1);
+      const next = rest.search(/<https?:\/\//);
+      if (next >= 0) pending.unshift({ text: rest.slice(next + 1), at: at + close + 1 + next + 1 });
+      url = url.slice(0, close);
     } else {
       const label = linkTextEnd(url);
       if (label >= 0) {

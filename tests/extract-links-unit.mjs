@@ -86,6 +86,10 @@ const cases = [
   ['GET `https://logs.example/?q=`/ HTTP/1.1', ['https://logs.example/?q=`/']],
   ['`https://logs.example/?q=`_', ['https://logs.example/?q=`_']],
   ['`https://logs.example/?q=`#x', ['https://logs.example/?q=`#x']],
+  ['<https://shop.example/search?q=price<100&rating>4>', ['https://shop.example/search?q=price<100&rating>4>']],
+  ['<https://docs.example/a>,<https://docs.example/b>', ['https://docs.example/a', 'https://docs.example/b']],
+  ['देखें `https://docs.example/guide`।', ['https://docs.example/guide']],
+  ['هل `https://docs.example/guide`؟', ['https://docs.example/guide']],
   // an escaped '<' is text, not the start of <url>
   ['\\<https://logs.example/?q=\\>500\\>', ['https://logs.example/?q=\\>500\\>']],
   ['``GET `https://logs.example/?q=`level`&limit=10 HTTP/1.1``', ['https://logs.example/?q=`level`&limit=10']],
