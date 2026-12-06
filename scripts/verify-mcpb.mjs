@@ -13,6 +13,7 @@ const dir = mkdtempSync(join(tmpdir(), 'mcpb-verify-'));
 const home = mkdtempSync(join(tmpdir(), 'mcpb-home-'));
 // No REDDIT_* variables and an empty HOME, so nothing from this machine's setup is read.
 const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home };
+const timeoutMs = Number(process.env.VERIFY_MCPB_TIMEOUT_MS) || 20000;
 
 function fail(message) {
   console.error(`❌ ${message}`);
@@ -47,7 +48,7 @@ try {
     let stderr = '';
     const send = m => child.stdin.write(JSON.stringify(m) + '\n');
     const stop = (error) => { clearTimeout(timer); child.kill(); error ? reject(error) : done(got); };
-    const timer = setTimeout(() => stop(new Error(`no answer in 20 s. stderr:\n${stderr}`)), 20000);
+    const timer = setTimeout(() => stop(new Error(`no answer in ${timeoutMs / 1000} s. stderr:\n${stderr}`)), timeoutMs);
     child.stderr.on('data', d => { stderr += d; });
     child.stdout.on('data', d => {
       buffer += d;
