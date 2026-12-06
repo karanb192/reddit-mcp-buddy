@@ -70,10 +70,22 @@ const cases = [
   ['https://e.example/a\\_b\\?c', ['https://e.example/a_b?c']],
   // a non-breaking space ends a bare link like any space
   ['https://e.example/a\u00a0more', ['https://e.example/a']],
-  // a destination longer than the scan limit is plain text: the URL in the link text is returned, and so is the
-  // long URL, as a bare link or an <autolink>
-  ['[https://shown.example](' + LONG + ')', ['https://shown.example', LONG]],
-  ['[https://shown.example](<' + LONG + '>)', ['https://shown.example', LONG]],
+  // long destinations and titles are read in full up to Reddit's 10000-character comment limit
+  ['[https://shown.example](' + LONG + ')', [LONG]],
+  ['[https://shown.example](<' + LONG + '>)', [LONG]],
+  ['[https://label.example](https://dest.example/a! "' + 't'.repeat(4200) + '")', ['https://dest.example/a!']],
+  // brackets a URL opens itself are part of it
+  ['https://shop.example/search?filter[price][min]=5', ['https://shop.example/search?filter[price][min]=5']],
+  ['https://shop.example/?filters[tags][]=books and more', ['https://shop.example/?filters[tags][]=books']],
+  // incomplete inline links are text: no space before the title, or unbalanced parentheses
+  ['[https://label.example](<https://dest.example>"title")', ['https://label.example', 'https://dest.example']],
+  ['[https://label.example](https://dest.example/(a b)', ['https://label.example', 'https://dest.example/(a']],
+  // more than 32 nested parentheses in a destination is text, as in cmark
+  ['[t](https://d.example/' + '('.repeat(33) + ')'.repeat(33) + ')', ['https://d.example/' + '('.repeat(33) + ')'.repeat(33)]],
+  ['[t](https://d.example/' + '('.repeat(32) + ')'.repeat(32) + ')', ['https://d.example/' + '('.repeat(32) + ')'.repeat(32)]],
+  // character references in a destination
+  ['[docs](https://one.example/a&#x3F;q=7)', ['https://one.example/a?q=7']],
+  ['[docs](https://one.example/?a=1&#38;b=2)', ['https://one.example/?a=1&b=2']],
   // an unclosed destination is plain text with a bare link in it
   ['[t](https://example.org/a.', ['https://example.org/a']],
   // URLs in code are still links the commenter shared
@@ -112,6 +124,8 @@ for (const [input, want] of cases) assert.deepEqual(extractUrls(input), want, JS
   extractUrls('<https://a.b'.repeat(800));
   extractUrls('[a\n\n'.repeat(2000));
   extractUrls('[t](https://a.b "' + '\n'.repeat(4000));
+  extractUrls('[x]('.repeat(2499) + ')');
+  extractUrls('[x](a ('.repeat(1400) + ')');
   assert.ok(Date.now() - t < 500, 'linear enough on 10000-character comments');
 }
 

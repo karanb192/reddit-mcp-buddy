@@ -233,7 +233,10 @@ function trimBareUrl(url: string): string {
   return url.slice(0, end);
 }
 
-const MAX_DESTINATION = 4096;
+// Reddit comments are at most 10000 characters, so every complete link in one is read in full.
+const MAX_DESTINATION = 10000;
+// CommonMark lets parsers limit nested parentheses in a destination; cmark, its reference parser, uses 32.
+const MAX_PAREN_DEPTH = 32;
 const BARE_LINK_STOP = new Set(['<', '>', '`']);
 // <https://...>: CommonMark autolinks bind tighter than link brackets, and they end at the first '>'.
 const AUTOLINK = /<(https?:\/\/[^\s<>]*)>/iy;
@@ -270,12 +273,14 @@ function skipSpace(text: string, i: number, limit: number): number {
  * after the closing ')', or null when it is not a complete link destination. Longer destinations and titles
  * than MAX_DESTINATION characters are read as plain text, which keeps hostile input linear.
  */
-function readDestination(text: string, i: number): { url: string; end: number } | null {
+function readDestination(text: string, i: number, lastIndexOf: (ch: string) => number): { url: string; end: number } | null {
+  if (lastIndexOf(')') <= i) return null; // a link needs a closing ')' after this point
   const limit = Math.min(text.length, i + MAX_DESTINATION);
   i = skipSpace(text, i + 1, limit);
   let url: string;
   if (text[i] === '<') {
     const from = i + 1;
+    if (lastIndexOf('>') <= i) return null;
     for (i = from; i < limit && text[i] !== '>'; i++) {
       if (escapesNext(text, i)) i++;
       else if (text[i] === '<' || text[i] === '\n') return null;
@@ -290,26 +295,30 @@ function readDestination(text: string, i: number): { url: string; end: number } 
       const c = text[i];
       if (escapesNext(text, i)) { i++; continue; }
       if (c <= ' ') break; // CommonMark: a destination has no spaces or control characters
-      if (c === '(') depth++;
-      else if (c === ')') {
+      if (c === '(') {
+        if (++depth > MAX_PAREN_DEPTH) return null;
+      } else if (c === ')') {
         if (depth === 0) break;
         depth--;
       }
     }
+    if (depth !== 0) return null; // CommonMark: parentheses in a destination must balance
     url = text.slice(from, i);
   }
+  const afterDestination = i;
   i = skipSpace(text, i, limit);
   const opener = text[i];
-  if (i < limit && (opener === '"' || opener === "'" || opener === '(')) {
+  if (i < limit && i > afterDestination && (opener === '"' || opener === "'" || opener === '(')) {
     const closer = opener === '(' ? ')' : opener;
+    if (lastIndexOf(closer) <= i) return null; // never closed: skip the scan
     for (i++; i < limit && text[i] !== closer; i++) {
       if (escapesNext(text, i)) i++;
-      else if (blankLineAt(text, i)) return null;
+      else if (text[i] === '\n' && blankLineAt(text, i)) return null;
     }
     if (i >= limit) return null;
     i = skipSpace(text, i + 1, limit);
   }
-  return i < limit && text[i] === ')' ? { url: unescapeMarkdown(url), end: i + 1 } : null;
+  return i < limit && text[i] === ')' ? { url: decodeReferences(unescapeMarkdown(url)), end: i + 1 } : null;
 }
 
 /**
@@ -318,6 +327,11 @@ function readDestination(text: string, i: number): { url: string; end: number } 
  * brackets around it are plain text.
  */
 function markdownLinks(text: string): Array<{ start: number; end: number; url: string }> {
+  const last = new Map<string, number>();
+  const lastIndexOf = (ch: string) => {
+    if (!last.has(ch)) last.set(ch, text.lastIndexOf(ch));
+    return last.get(ch)!;
+  };
   const links = [];
   const openers: number[] = [];
   let activeFrom = 0; // openers below this index sit around a link and can no longer start one
@@ -340,13 +354,24 @@ function markdownLinks(text: string): Array<{ start: number; end: number; url: s
     const start = openers.pop()!;
     const active = openers.length >= activeFrom;
     if (!active) activeFrom = openers.length;
-    const link = active && text[i + 1] === '(' ? readDestination(text, i + 1) : null;
+    const link = active && text[i + 1] === '(' ? readDestination(text, i + 1, lastIndexOf) : null;
     if (!link) continue;
     links.push({ start, end: link.end, url: link.url });
     activeFrom = openers.length;
     i = link.end - 1;
   }
   return links;
+}
+
+const NAMED_REFERENCES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+
+/** CommonMark character references in a link destination: &#63; &#x3F; and the common named ones. */
+function decodeReferences(url: string): string {
+  return url.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos));/g, (_match, dec, hex, name) => {
+    if (name) return NAMED_REFERENCES[name];
+    const code = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '\uFFFD';
+  });
 }
 
 function isWebUrl(url: string): boolean {
@@ -390,11 +415,19 @@ export function extractUrls(body: string): string[] {
       continue;
     }
     // A bare link ends at whitespace, < > or `, where a Markdown link begins (https://a.com[t](https://b.com)),
-    // and at "](" or "][" after a URL in link text ([https://a.com](unfinished), [https://a.com][ref]). Each character is
+    // and at a "](" or "][" whose ']' closes link text around the URL ([https://a.com](unfinished),
+    // [https://a.com][ref]); brackets the URL opens itself stay in it. Each character is
     // read once.
     const bound = next < links.length ? links[next].start : text.length;
     let to = from;
-    while (to < bound && !BARE_LINK_STOP.has(text[to]) && !/\s/.test(text[to]) && !(text[to] === ']' && (text[to + 1] === '(' || text[to + 1] === '['))) to++;
+    let open = 0; // '[' inside the URL itself, as in ?filter[price][min]=5
+    for (; to < bound && !BARE_LINK_STOP.has(text[to]) && !/\s/.test(text[to]); to++) {
+      if (text[to] === '[') open++;
+      else if (text[to] === ']') {
+        if (open > 0) open--;
+        else if (text[to + 1] === '(' || text[to + 1] === '[') break; // closes link text around the URL
+      }
+    }
     const raw = text.slice(from, to);
     start.lastIndex = to;
     const url = trimBareUrl(unescapeMarkdown(raw));
