@@ -5,6 +5,7 @@
 import { homedir } from 'os';
 import { join } from 'path';
 import { promises as fs } from 'fs';
+import { randomBytes } from 'crypto';
 import { z } from 'zod';
 
 const DEFAULT_USER_AGENT = 'RedditBuddy/1.0 (by /u/karanb192)';
@@ -154,15 +155,18 @@ export class AuthManager {
   }
 
   /**
-   * Save authentication configuration. The file is written beside auth.json and renamed over it, so a save
-   * that fails leaves the credentials saved before it as they were.
+   * Save authentication configuration. The file is written beside auth.json under a name of its own and
+   * renamed over it, so a save that fails leaves the credentials saved before it as they were, and two saves
+   * at once cannot write into each other's file.
    */
   async save(config: AuthConfig): Promise<void> {
     const configFile = join(this.configPath, 'auth.json');
-    const tempFile = `${configFile}.${process.pid}.tmp`;
+    const tempFile = `${configFile}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+    let created = false;
     try {
       await fs.mkdir(this.configPath, { recursive: true });
-      await fs.writeFile(tempFile, JSON.stringify(config, null, 2), { mode: 0o600 });
+      await fs.writeFile(tempFile, JSON.stringify(config, null, 2), { mode: 0o600, flag: 'wx' });
+      created = true;
 
       // Verify file permissions were actually applied (security check)
       const stats = await fs.stat(tempFile);
@@ -180,7 +184,13 @@ export class AuthManager {
       await fs.rename(tempFile, configFile);
       this.config = config;
     } catch (error) {
-      await fs.unlink(tempFile).catch(() => {});
+      if (created) {
+        await fs.unlink(tempFile).catch(unlinkError => {
+          if ((unlinkError as NodeJS.ErrnoException).code !== 'ENOENT') {
+            console.error(`Could not remove the temporary credentials file ${tempFile}. Delete it by hand.`);
+          }
+        });
+      }
       throw new Error(`Failed to save auth configuration: ${error}`);
     }
   }

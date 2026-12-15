@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, statSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, statSync, rmSync, promises } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,14 +81,32 @@ try {
     assert.deepEqual(leftovers(dir), []);
   }
 
-  // save() itself: when the new file cannot be written, the one already there is untouched.
+  // save() itself: when the rename fails after the new file is written, the saved file keeps its bytes and
+  // the temporary file is removed.
   {
     const dir = home(true); dirs.push(dir);
     const manager = new AuthManager();
     manager.configPath = join(dir, '.reddit-mcp-buddy');
-    mkdirSync(`${authFile(dir)}.${process.pid}.tmp`);
-    await assert.rejects(manager.save({ clientId: 'x', clientSecret: 'y' }), /Failed to save auth configuration/);
+    const rename = promises.rename;
+    promises.rename = async () => { throw new Error('rename refused'); };
+    try {
+      await assert.rejects(manager.save({ clientId: 'x', clientSecret: 'y' }), /Failed to save auth configuration/);
+    } finally {
+      promises.rename = rename;
+    }
     assert.equal(readFileSync(authFile(dir), 'utf8'), SAVED);
+    assert.deepEqual(leftovers(dir), []);
+  }
+
+  // Two saves at once each write a file of their own: both finish, and the file holds one of them whole.
+  {
+    const dir = home(true); dirs.push(dir);
+    const managers = [0, 1].map(() => { const m = new AuthManager(); m.configPath = join(dir, '.reddit-mcp-buddy'); return m; });
+    await Promise.all(managers.map((m, n) => m.save({ clientId: `client-${n}`, clientSecret: `secret-${n}` })));
+    const saved = JSON.parse(readFileSync(authFile(dir), 'utf8'));
+    assert.ok(['client-0', 'client-1'].includes(saved.clientId));
+    assert.equal(saved.clientSecret, saved.clientId.replace('client', 'secret'));
+    assert.deepEqual(leftovers(dir), []);
   }
 
   console.log('AUTH-SETUP: pass (refused, unreachable and successful --auth logins; saved credentials kept on failure)');

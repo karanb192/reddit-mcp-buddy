@@ -17,6 +17,11 @@ TOTAL=0
 FAILURES=()
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
+# Every test runs in a home folder of its own, so none can read or change the real
+# ~/.reddit-mcp-buddy/auth.json. Windows resolves the home folder from USERPROFILE.
+TEST_HOME="$(mktemp -d)"
+export HOME="$TEST_HOME" USERPROFILE="$TEST_HOME"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
