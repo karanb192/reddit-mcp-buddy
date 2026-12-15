@@ -5,6 +5,7 @@
 import { homedir } from 'os';
 import { join } from 'path';
 import { promises as fs } from 'fs';
+import { randomBytes } from 'crypto';
 import { z } from 'zod';
 
 const DEFAULT_USER_AGENT = 'RedditBuddy/1.0 (by /u/karanb192)';
@@ -154,36 +155,48 @@ export class AuthManager {
   }
 
   /**
-   * Save authentication configuration
+   * Save authentication configuration. The file is written beside auth.json under a name of its own and
+   * renamed over it, so a save that fails leaves the credentials saved before it as they were, and two saves
+   * at once cannot write into each other's file.
    */
   async save(config: AuthConfig): Promise<void> {
+    const configFile = join(this.configPath, 'auth.json');
+    const tempFile = `${configFile}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+    let created = false;
     try {
-      // Ensure directory exists
       await fs.mkdir(this.configPath, { recursive: true });
-
-      // Save config
-      const configFile = join(this.configPath, 'auth.json');
-      await fs.writeFile(
-        configFile,
-        JSON.stringify(config, null, 2),
-        { mode: 0o600 } // Read/write for owner only
-      );
+      const handle = await fs.open(tempFile, 'wx', 0o600);
+      // Ours from here on: a write that stops partway still has its file removed below.
+      created = true;
+      try {
+        await handle.writeFile(JSON.stringify(config, null, 2));
+      } finally {
+        await handle.close();
+      }
 
       // Verify file permissions were actually applied (security check)
-      const stats = await fs.stat(configFile);
+      const stats = await fs.stat(tempFile);
       const mode = stats.mode & parseInt('777', 8); // Extract permission bits
       if (mode !== 0o600) {
         console.error(`Warning: Auth file permissions are ${mode.toString(8)}, expected 600`);
         // On some systems, chmod after write may be needed
         try {
-          await fs.chmod(configFile, 0o600);
+          await fs.chmod(tempFile, 0o600);
         } catch (chmodError) {
           throw new Error(`Failed to set auth file permissions to 0o600: ${chmodError}`);
         }
       }
 
+      await fs.rename(tempFile, configFile);
       this.config = config;
     } catch (error) {
+      if (created) {
+        await fs.unlink(tempFile).catch(unlinkError => {
+          if ((unlinkError as NodeJS.ErrnoException).code !== 'ENOENT') {
+            console.error(`Could not remove the temporary credentials file ${tempFile}. Delete it by hand.`);
+          }
+        });
+      }
       throw new Error(`Failed to save auth configuration: ${error}`);
     }
   }
@@ -381,20 +394,6 @@ export class AuthManager {
         }
       }
       throw new Error(`Failed to refresh access token: ${message}`);
-    }
-  }
-
-  /**
-   * Clear authentication
-   */
-  async clear(): Promise<void> {
-    this.config = null;
-    
-    try {
-      const configFile = join(this.configPath, 'auth.json');
-      await fs.unlink(configFile);
-    } catch {
-      // File might not exist
     }
   }
 
