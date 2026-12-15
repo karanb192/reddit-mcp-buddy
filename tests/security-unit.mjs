@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { RedditAPI } from '../dist/services/reddit-api.js';
 import { CacheManager } from '../dist/core/cache.js';
 
@@ -18,7 +21,9 @@ try {
   cache.destroy();
 }
 
-const env = { PATH: process.env.PATH, HOME: process.env.HOME, REDDIT_BUDDY_HTTP: 'true', REDDIT_BUDDY_PORT: '38431' };
+// A home folder of its own, on every platform, so the server cannot load a saved --auth config.
+const home = mkdtempSync(join(tmpdir(), 'reddit-security-'));
+const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, REDDIT_BUDDY_HTTP: 'true', REDDIT_BUDDY_PORT: '38431' };
 const server = spawn(process.execPath, ['dist/index.js'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
 try {
   await new Promise((resolve, reject) => {
@@ -39,4 +44,5 @@ try {
   console.log('SECURITY: pass');
 } finally {
   server.kill();
+  rmSync(home, { recursive: true, force: true });
 }

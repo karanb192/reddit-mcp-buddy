@@ -55,6 +55,7 @@ try {
     assert.equal(existsSync(authFile(dir)), true, `${mode}: saved credentials deleted`);
     assert.equal(readFileSync(authFile(dir), 'utf8'), SAVED, `${mode}: saved credentials changed`);
     assert.match(output, /Failed to authenticate/);
+    assert.match(output, mode === 'refuse' ? /HTTP 401 \(invalid_grant\)/ : /fetch failed/);
     assert.match(output, /were left as they were/);
     assert.deepEqual(leftovers(dir), []);
   }
@@ -90,9 +91,29 @@ try {
     const rename = promises.rename;
     promises.rename = async () => { throw new Error('rename refused'); };
     try {
-      await assert.rejects(manager.save({ clientId: 'x', clientSecret: 'y' }), /Failed to save auth configuration/);
+      await assert.rejects(manager.save({ clientId: 'x', clientSecret: 'y' }), /Failed to save auth configuration: Error: rename refused/);
     } finally {
       promises.rename = rename;
+    }
+    assert.equal(readFileSync(authFile(dir), 'utf8'), SAVED);
+    assert.deepEqual(leftovers(dir), []);
+  }
+
+  // A write that stops partway removes its own temporary file.
+  {
+    const dir = home(true); dirs.push(dir);
+    const manager = new AuthManager();
+    manager.configPath = join(dir, '.reddit-mcp-buddy');
+    const open = promises.open;
+    promises.open = async (...args) => {
+      const handle = await open(...args);
+      handle.writeFile = async () => { throw new Error('disk full'); };
+      return handle;
+    };
+    try {
+      await assert.rejects(manager.save({ clientId: 'x', clientSecret: 'y' }), /Failed to save auth configuration: Error: disk full/);
+    } finally {
+      promises.open = open;
     }
     assert.equal(readFileSync(authFile(dir), 'utf8'), SAVED);
     assert.deepEqual(leftovers(dir), []);

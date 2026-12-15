@@ -19,8 +19,9 @@ PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 # Every test runs in a home folder of its own, so none can read or change the real
 # ~/.reddit-mcp-buddy/auth.json. Windows resolves the home folder from USERPROFILE.
-TEST_HOME="$(mktemp -d)"
+TEST_HOME="$(mktemp -d)" || { echo "Could not create a home folder for the tests"; exit 1; }
 export HOME="$TEST_HOME" USERPROFILE="$TEST_HOME"
+trap 'rm -rf "$TEST_HOME"' EXIT
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'

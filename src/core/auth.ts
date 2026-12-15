@@ -165,8 +165,14 @@ export class AuthManager {
     let created = false;
     try {
       await fs.mkdir(this.configPath, { recursive: true });
-      await fs.writeFile(tempFile, JSON.stringify(config, null, 2), { mode: 0o600, flag: 'wx' });
+      const handle = await fs.open(tempFile, 'wx', 0o600);
+      // Ours from here on: a write that stops partway still has its file removed below.
       created = true;
+      try {
+        await handle.writeFile(JSON.stringify(config, null, 2));
+      } finally {
+        await handle.close();
+      }
 
       // Verify file permissions were actually applied (security check)
       const stats = await fs.stat(tempFile);
