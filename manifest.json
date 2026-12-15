@@ -48,6 +48,10 @@
       "description": "Get a post and its first comments with their replies, in the sort order you choose"
     },
     {
+      "name": "get_post_images",
+      "description": "Let the model see the images of a Reddit post: single images, galleries, and comment images"
+    },
+    {
       "name": "user_analysis",
       "description": "Analyze Reddit user profiles, karma, and activity"
     },

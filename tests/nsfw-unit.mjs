@@ -11,6 +11,7 @@ import {
   searchRedditSchema,
   findSubredditsSchema,
   getPostDetailsSchema,
+  getPostImagesSchema,
   userAnalysisSchema,
 } from '../dist/tools/index.js';
 import { CacheManager } from '../dist/core/cache.js';
@@ -353,6 +354,27 @@ try {
     /^Error: Reddit did not say whether this post is NSFW\. This server is set to never return NSFW content \(REDDIT_BUDDY_NSFW\)\.$/);
   mockReddit({ post: t3('p3', undefined) });
   assert.equal((await client().tools.getPostDetails(details({ post_id: 'p3' }))).post.id, 'p3');
+
+  // get_post_images: same lock as get_post_details, checked before any image is fetched
+  // (mockReddit throws on any request to an image host).
+  const images = input => getPostImagesSchema.parse({ post_id: 'p1', subreddit: 'sub', ...input });
+  const gallery = (id, over_18) => t3(id, over_18, {
+    is_self: false, is_gallery: true, url: `https://www.reddit.com/gallery/${id}`,
+    gallery_data: { items: [{ media_id: 'm1' }] },
+    media_metadata: { m1: { status: 'valid', e: 'Image', m: 'image/png', s: { u: 'https://i.redd.it/m1.png', x: 10, y: 10 } } },
+  });
+  for (const mode of [undefined, 'ask', 'always']) {
+    mockReddit({ post: t3('p1', true) });
+    out = await client(mode).tools.getPostImages(images({}));
+    assert.equal(out.summary.post.id, 'p1', String(mode));
+  }
+  mockReddit({ post: gallery('p1', true) });
+  await assert.rejects(client('never').tools.getPostImages(images({})),
+    /^Error: This post is marked NSFW\. This server is set to never return NSFW content \(REDDIT_BUDDY_NSFW\)\.$/);
+  assert.ok(requests.every(u => u.hostname !== 'i.redd.it'), 'no image is fetched for a locked post');
+  mockReddit({ post: gallery('p3', undefined) });
+  await assert.rejects(client('never').tools.getPostImages(images({ post_id: 'p3' })),
+    /^Error: Reddit did not say whether this post is NSFW\. This server is set to never return NSFW content \(REDDIT_BUDDY_NSFW\)\.$/);
 
   // user_analysis: untouched by default; on a server set to never, NSFW items are dropped and counted.
   const analysis = userAnalysisSchema.parse({ username: 'someone', time_range: 'all' });

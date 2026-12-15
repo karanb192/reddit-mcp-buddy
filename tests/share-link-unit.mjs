@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { RedditAPI, LoggedOutAccessEndedError, matchShareLink } from '../dist/services/reddit-api.js';
-import { RedditTools } from '../dist/tools/index.js';
+import { RedditTools, getPostImagesSchema } from '../dist/tools/index.js';
 import { CacheManager } from '../dist/core/cache.js';
 
 for (const key of Object.keys(process.env)) {
@@ -117,6 +117,23 @@ assert.equal(requests.length, 1, 'the original spelling stays cached');
   mockFetch(() => redirect('https://www.reddit.com/user/some-name/comments/1abc/t/'));
   await tools.getPostDetails({ url: 'https://www.reddit.com/r/u_some-name/s/Other1', ...args });
   assert.deepEqual(asked, ['u_some-name_1abc', 'u_some-name_1abc']);
+}
+
+// get_post_images resolves share links the same way
+{
+  const { api: a } = makeApi();
+  const asked = [];
+  a.getPost = async (id) => {
+    asked.push(id);
+    return [
+      { kind: 'Listing', data: { children: [{ kind: 't3', data: { id: '1xui0fr', title: 'T', author: 'x', subreddit: 'sideloaded', score: 1, num_comments: 0, created_utc: 1, url: 'u', permalink: '/r/sideloaded/comments/1xui0fr/t/', is_self: true, over_18: false, selftext: 'x' } }] } },
+      { kind: 'Listing', data: { children: [] } },
+    ];
+  };
+  mockFetch(() => redirect(FULL));
+  const out = await new RedditTools(a).getPostImages(getPostImagesSchema.parse({ url: LINK }));
+  assert.deepEqual(asked, ['sideloaded_1xui0fr']);
+  assert.equal(out.summary.images_returned, 0);
 }
 
 // a share link may also land on /u/<name>/comments/
