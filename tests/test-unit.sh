@@ -2479,6 +2479,7 @@ assert "API retries return long waits immediately and preserve transient recover
 assert "Logged-out calls after Reddit's 2026-11-13 RSS cutoff say credentials are needed, whatever Reddit answers" "node tests/rss-shutdown-unit.mjs"
 assert "OAuth refresh auth: grants, scopes, credential isolation, and redacted failures" "node tests/auth-refresh-unit.mjs"
 assert "OAuth consent CLI: loopback callback, state check, code exchange, scopes, and token file" "node tests/oauth-consent-unit.mjs"
+assert "--auth setup: a refused or unreachable login keeps the saved credentials; a working one replaces them" "node tests/auth-setup-unit.mjs"
 assert "Tool input: calls over 1000 array elements and object keys are refused before validation" "node tests/tool-input-unit.mjs"
 assert "Security: HTTP body limit counts bytes, upstream error text is capped" "node tests/security-unit.mjs"
 assert "find_subreddits: two requests, name check, NSFW filter, odd responses, cache, and the credentials error" "node tests/find-subreddits-unit.mjs"

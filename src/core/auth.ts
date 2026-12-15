@@ -154,36 +154,33 @@ export class AuthManager {
   }
 
   /**
-   * Save authentication configuration
+   * Save authentication configuration. The file is written beside auth.json and renamed over it, so a save
+   * that fails leaves the credentials saved before it as they were.
    */
   async save(config: AuthConfig): Promise<void> {
+    const configFile = join(this.configPath, 'auth.json');
+    const tempFile = `${configFile}.${process.pid}.tmp`;
     try {
-      // Ensure directory exists
       await fs.mkdir(this.configPath, { recursive: true });
-
-      // Save config
-      const configFile = join(this.configPath, 'auth.json');
-      await fs.writeFile(
-        configFile,
-        JSON.stringify(config, null, 2),
-        { mode: 0o600 } // Read/write for owner only
-      );
+      await fs.writeFile(tempFile, JSON.stringify(config, null, 2), { mode: 0o600 });
 
       // Verify file permissions were actually applied (security check)
-      const stats = await fs.stat(configFile);
+      const stats = await fs.stat(tempFile);
       const mode = stats.mode & parseInt('777', 8); // Extract permission bits
       if (mode !== 0o600) {
         console.error(`Warning: Auth file permissions are ${mode.toString(8)}, expected 600`);
         // On some systems, chmod after write may be needed
         try {
-          await fs.chmod(configFile, 0o600);
+          await fs.chmod(tempFile, 0o600);
         } catch (chmodError) {
           throw new Error(`Failed to set auth file permissions to 0o600: ${chmodError}`);
         }
       }
 
+      await fs.rename(tempFile, configFile);
       this.config = config;
     } catch (error) {
+      await fs.unlink(tempFile).catch(() => {});
       throw new Error(`Failed to save auth configuration: ${error}`);
     }
   }
@@ -381,20 +378,6 @@ export class AuthManager {
         }
       }
       throw new Error(`Failed to refresh access token: ${message}`);
-    }
-  }
-
-  /**
-   * Clear authentication
-   */
-  async clear(): Promise<void> {
-    this.config = null;
-    
-    try {
-      const configFile = join(this.configPath, 'auth.json');
-      await fs.unlink(configFile);
-    } catch {
-      // File might not exist
     }
   }
 
