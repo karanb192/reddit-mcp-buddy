@@ -4,6 +4,7 @@
 
 import { z } from 'zod';
 import { RedditAPI, LoggedOutAccessEndedError, matchShareLink, parsePostPath, parseRedditUrl } from '../services/reddit-api.js';
+import { extractPostImages, extractCommentImages, renditionsToTry, ImageCandidate, SkippedImage } from '../services/post-images.js';
 import { ContentProcessor } from '../services/content-processor.js';
 import { RedditListing, RedditPost } from '../types/reddit.types.js';
 import { NsfwMode, resolveIncludeNsfw, hidesNsfw, lockedOut, nsfwHint, nsfwHiddenNote, NSFW_NEVER_MESSAGE, INCLUDE_NSFW_DESCRIPTION } from '../core/nsfw.js';
@@ -64,6 +65,18 @@ export const getPostDetailsSchema = z.object({
     .describe('Most characters of the post text to return. Default 1000, up to 40000 (Reddit\'s own limit, so 40000 always returns the whole post). When content_truncated is true and you need more of the post text, call again with a higher value.'),
   max_comment_chars: z.number().int().min(100).max(10000).optional().default(500)
     .describe('Most characters of each comment to return. Default 500, up to 10000 (Reddit\'s own limit). Comments cut short have body_truncated: true.'),
+});
+
+export const getPostImagesSchema = z.object({
+  post_id: getPostDetailsSchema.shape.post_id,
+  subreddit: getPostDetailsSchema.shape.subreddit,
+  url: z.string().optional().describe('Full Reddit URL (alternative to post_id)'),
+  include_comments: z.boolean().optional().default(false)
+    .describe('Also return images posted in comments (within the comments Reddit returns for the post). Default false.'),
+  max_images: z.number().int().min(1).max(10).optional().default(4)
+    .describe('Most images to return, 1-10. Default 4. Images are taken in order: post image or gallery first, then comments.'),
+  max_width: z.number().int().min(256).max(4096).optional().default(1600)
+    .describe('Preferred maximum image width, in pixels. The largest size Reddit offers at or under this is tried first, then smaller ones. A wider size is returned only when no size at or under it downloads. Default 1600.'),
 });
 
 export const userAnalysisSchema = z.object({
@@ -329,6 +342,18 @@ export function extractUrls(body: string): string[] {
     else if (!chained) urls.push(text);
   }
   return urls;
+}
+
+/** Why a post gave no images, in words the caller can act on. */
+function noImagesNote(post: any, includedComments: boolean): string {
+  let linked = '';
+  try {
+    const host = new URL(String(post.url)).hostname.toLowerCase();
+    if (!post.is_self && !/(^|\.)reddit\.com$/.test(host) && host !== 'redd.it') linked = host;
+  } catch { /* not a URL */ }
+  const hint = includedComments ? '' : ' Try include_comments for images in the comments.';
+  if (linked) return `This post links to ${linked}, which is not a Reddit image host, so nothing was fetched.${hint}`;
+  return includedComments ? 'No Reddit-hosted images found in this post or its comments.' : `No Reddit-hosted images found in this post.${hint}`;
 }
 
 export class RedditTools {
@@ -689,6 +714,101 @@ export class RedditTools {
     }
 
     return result;
+  }
+
+  /**
+   * Fetch the images of a post (and optionally its comments) so the model can look at them.
+   * Returns a manifest plus the images as base64; the MCP layer turns that into image blocks.
+   */
+  async getPostImages(params: z.infer<typeof getPostImagesSchema>) {
+    const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+    // 2.75 MiB raw is about 3.7 MiB as base64. Claude Desktop refuses a tool result over 4 MiB (counted
+    // base64-encoded), and the MCP SDK's stdio client closes the connection on a message over 10 MiB.
+    const MAX_TOTAL_BYTES = 2.75 * 1024 * 1024;
+
+    let postIdentifier: string;
+    if (params.url) {
+      // Share links (reddit.com/r/<sub>/s/<code>) carry no post id: ask Reddit where they point first.
+      const url = matchShareLink(params.url) ? await this.api.resolveShareLink(params.url) : params.url;
+      postIdentifier = this.extractPostIdFromUrl(url);
+    } else if (params.post_id) {
+      postIdentifier = params.subreddit ? `${params.subreddit}_${params.post_id}` : params.post_id;
+    } else {
+      throw new Error('Provide either url OR post_id');
+    }
+
+    // Same arguments as get_post_details' defaults, so a post read a moment ago is served from the cache.
+    const [postListing, commentsListing] = await this.api.getPost(postIdentifier, {
+      limit: params.include_comments ? 100 : 20,
+      sort: 'best',
+      depth: 3,
+    });
+    const post: any = postListing.data.children?.[0]?.data;
+    if (!post) {
+      throw new Error('Reddit returned no post for that id - it may be removed, quarantined, or withheld in your region');
+    }
+    if (lockedOut(this.nsfwMode, post.over_18)) {
+      throw new Error(`${post.over_18 ? 'This post is marked NSFW.' : 'Reddit did not say whether this post is NSFW.'} ${NSFW_NEVER_MESSAGE}`);
+    }
+
+    const fromPost = extractPostImages(post);
+    const fromComments = params.include_comments ? extractCommentImages(commentsListing as any) : { candidates: [], skipped: [] };
+    const all: ImageCandidate[] = [...fromPost.candidates, ...fromComments.candidates];
+    const skipped: SkippedImage[] = [...fromPost.skipped, ...fromComments.skipped];
+
+    const images: Array<{ data: string; mimeType: string }> = [];
+    const returned: Array<Record<string, unknown>> = [];
+    let totalBytes = 0;
+    let found = 0;
+    let processed = 0;
+
+    for (const candidate of all) {
+      if (found >= params.max_images) break;
+      processed++;
+      let lastError = 'no usable size';
+      let done = false;
+      for (const rendition of renditionsToTry(candidate, params.max_width)) {
+        try {
+          const budget = Math.min(MAX_IMAGE_BYTES, MAX_TOTAL_BYTES - totalBytes);
+          if (budget <= 0) { lastError = 'total size limit reached'; break; }
+          const { data, mimeType } = await this.api.fetchImage(rendition.url, budget);
+          totalBytes += data.length;
+          images.push({ data: data.toString('base64'), mimeType });
+          returned.push({
+            index: images.length,
+            found_in: candidate.origin,
+            ...(candidate.comment_id ? { comment_id: candidate.comment_id, comment_author: candidate.comment_author } : {}),
+            ...(candidate.caption ? { caption: candidate.caption } : {}),
+            url: rendition.url,
+            width: rendition.width || undefined,
+            height: rendition.height || undefined,
+            bytes: data.length,
+            mime_type: mimeType,
+          });
+          done = true;
+          break;
+        } catch (e: any) {
+          lastError = e?.message ?? String(e);
+          // A rate-limit refusal will not improve with a smaller size.
+          if (/rate limit/i.test(lastError)) break;
+        }
+      }
+      if (done) found++;
+      else skipped.push({ url: candidate.renditions[0]?.url ?? '', reason: lastError });
+    }
+
+    const notFetched = all.length - processed;
+    return {
+      summary: {
+        post: { id: post.id, title: post.title, subreddit: post.subreddit, permalink: `https://reddit.com${post.permalink}` },
+        images_returned: images.length,
+        images: returned,
+        ...(notFetched > 0 ? { not_fetched: notFetched, note: `${notFetched} more image(s) found but not fetched because of max_images (${params.max_images}); raise it (max 10) to get them.` } : {}),
+        ...(skipped.length ? { skipped } : {}),
+        ...(all.length === 0 && skipped.length === 0 ? { note: noImagesNote(post, params.include_comments) } : {}),
+      },
+      images,
+    };
   }
 
   async userAnalysis(params: z.infer<typeof userAnalysisSchema>) {
