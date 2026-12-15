@@ -21,7 +21,7 @@ const __dirname = dirname(__filename);
 async function setupAuth() {
   console.log('\n🚀 Reddit MCP Buddy Authentication Setup\n');
   console.log('This server needs existing approved Reddit API credentials.');
-  console.log('Reddit stopped accepting new API access requests on 2026-10-31 and ends RSS support on 2026-11-13,');
+  console.log('Reddit stopped accepting new API access requests on 2026-10-31 and ended RSS support on 2026-11-13,');
   console.log('so without credentials the server cannot read Reddit. This server cannot grant access.');
   console.log('To keep API access past 2027-01-12, register your app at https://developers.reddit.com/app-registration\n');
 

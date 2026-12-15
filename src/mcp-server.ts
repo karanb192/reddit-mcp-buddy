@@ -372,7 +372,7 @@ POSTING (write tools enabled, acting as u/${services.actingUser}):
   const toolDefinitions: Tool[] = [
     {
       name: 'browse_subreddit',
-      description: 'Fetch posts from a subreddit sorted by your choice (hot/new/top/rising/controversial). Returns a post list with content, metadata, score, num_comments, upvote_ratio, and a data_source field. Needs Reddit API credentials. If data_source is "rss" (a credential-free fallback that Reddit ends on 2026-11-13), score, num_comments, upvote_ratio, and nsfw are null: read the response note and do not infer popularity from them.',
+      description: 'Fetch posts from a subreddit sorted by your choice (hot/new/top/rising/controversial). Returns a post list with content, metadata, score, num_comments, and upvote_ratio. Needs Reddit API credentials.',
       inputSchema: zodSchemaToMCPInputSchema(browseSubredditSchema, 'browse_subreddit'),
       annotations: { readOnlyHint: true }
     },
