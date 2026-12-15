@@ -21,7 +21,7 @@ const __dirname = dirname(__filename);
 async function setupAuth() {
   console.log('\n🚀 Reddit MCP Buddy Authentication Setup\n');
   console.log('This server needs existing approved Reddit API credentials.');
-  console.log('Reddit stopped accepting new API access requests on 2026-10-31 and ends RSS support on 2026-11-13,');
+  console.log('Reddit stopped accepting new API access requests on 2026-10-31 and set 2026-11-13 as the end of RSS support,');
   console.log('so without credentials the server cannot read Reddit. This server cannot grant access.');
   console.log('To keep API access past 2027-01-12, register your app at https://developers.reddit.com/app-registration\n');
 
@@ -414,7 +414,7 @@ if (args.includes('--oauth')) {
   console.log('Usage:');
   console.log('  reddit-mcp-buddy           Start the MCP server (stdio mode)');
   console.log('  reddit-mcp-buddy --http    Start the MCP server (HTTP mode)');
-  console.log('  reddit-mcp-buddy --auth    Set up Reddit authentication (optional)');
+  console.log('  reddit-mcp-buddy --auth    Save your Reddit API credentials on this machine');
   console.log('  reddit-mcp-buddy --oauth   Get a refresh token for an approved web app (--write adds posting scopes)');
   console.log('  reddit-mcp-buddy --help    Show this help message\n');
   console.log('Features:');
