@@ -20,6 +20,11 @@ SKIP=0
 TOTAL=0
 FAILURES=()
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+
+# The servers started here run in a home folder of their own, so the only credentials they can
+# load are the ones in this shell's environment, which is also how the script decides what to expect.
+TEST_HOME="$(mktemp -d)" || { echo "Could not create a home folder for the tests"; exit 1; }
+export HOME="$TEST_HOME" USERPROFILE="$TEST_HOME"
 HTTP_PORT=9876
 SERVER_PID=""
 API_CALLS=0
@@ -204,6 +209,7 @@ rate_limit_guard() {
 # Count extra API calls for tools that make multiple internal requests
 rate_limit_guard_double() {
   rate_limit_guard
+  [ "$NO_CREDS" = "1" ] && return
   API_CALLS=$((API_CALLS + 1))
   API_CALLS_SINCE_WAIT=$((API_CALLS_SINCE_WAIT + 1))
 }
@@ -275,6 +281,7 @@ cleanup() {
     kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
   fi
+  rm -rf "$TEST_HOME"
 }
 trap cleanup EXIT
 
