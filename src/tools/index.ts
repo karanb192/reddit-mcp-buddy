@@ -59,7 +59,7 @@ export const getPostDetailsSchema = z.object({
   comment_sort: z.enum(['best', 'top', 'new', 'controversial', 'qa']).optional().default('best'),
   comment_depth: z.number().min(1).max(10).optional().default(3).describe('How many levels of each thread to return: 1 is top-level comments only, 2 adds their replies. Default 3, range (1-10). Override ONLY IF user specifies.'),
   extract_links: z.boolean().optional().default(false),
-  max_top_comments: z.number().min(1).max(20).optional().default(5).describe('How many top-level comments to return, each with its replies. Default 5, range (1-20). Change ONLY IF user requests.'),
+  max_top_comments: z.number().min(1).max(20).optional().default(5).describe('Most top-level comments to return, each with the replies Reddit sent for it. Default 5, range (1-20). Change ONLY IF user requests.'),
   max_content_chars: z.number().int().min(100).max(40000).optional().default(1000)
     .describe('Most characters of the post text to return. Default 1000, up to 40000 (Reddit\'s own limit, so 40000 always returns the whole post). When content_truncated is true and you need more of the post text, call again with a higher value.'),
   max_comment_chars: z.number().int().min(100).max(10000).optional().default(500)
