@@ -456,9 +456,8 @@ Reddit MCP Buddy is designed with privacy and transparency in mind. Here's how y
 - **No Third Parties**: All data flows directly between your machine, Reddit's API, and your AI assistant
 
 ### Local Storage
-- **Authentication Credentials**:
-  - `--auth` stores them in `~/.reddit-mcp-buddy/auth.json`
-  - `--oauth --out <path>` writes the refresh token to the file you name
+- **Authentication Credentials** (optional):
+  - Stored locally in `~/.reddit-mcp-buddy/auth.json` when using `--auth` CLI setup
   - Passwords are **never** written to disk - only used in-memory for OAuth token exchange
   - Environment variables (recommended for Claude Desktop) are never persisted by this server
 - **Cache Data**:
@@ -480,7 +479,7 @@ Reddit MCP Buddy is designed with privacy and transparency in mind. Here's how y
 ### GDPR & Privacy Compliance
 - **No Personal Data Collection**: We don't collect or process any personal data beyond what's necessary to authenticate with Reddit's API
 - **User Control**: You control all credentials and can delete `~/.reddit-mcp-buddy/auth.json` at any time
-- **Right to Erasure**: Delete `~/.reddit-mcp-buddy/auth.json` and any token file you created with `--oauth --out` to remove all local data. Uninstalling the server does not delete them
+- **Right to Erasure**: Simply delete the auth file or uninstall the server to remove all local data
 
 ### Questions or Concerns?
 If you have any privacy questions or concerns, please [open an issue](https://github.com/karanb192/reddit-mcp-buddy/issues) on GitHub.
