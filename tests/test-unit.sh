@@ -148,10 +148,24 @@ SERVER_JSON_VALID=$(node -e "
 assert "server.json schema is valid" "[ '$SERVER_JSON_VALID' = 'valid' ]"
 
 log_subsection "CLI Flags"
-CLI_VERSION=$(node dist/cli.js --version 2>&1)
+# A flag that started the server instead of printing would hang the suite, so each CLI call is time-boxed.
+# The server handles SIGTERM, so the limit is enforced with SIGKILL, and a call that was cut off exits 124.
+run_cli() {
+  node -e '
+    const r = require("child_process").spawnSync(process.execPath, ["dist/cli.js", ...process.argv.slice(1)], { timeout: 15000, killSignal: "SIGKILL", encoding: "utf8" });
+    process.stdout.write((r.stdout || "") + (r.stderr || ""));
+    if (r.error) { console.log("CLI did not finish: " + r.error.message); process.exit(124); }
+    process.exit(r.status === null ? 124 : r.status);
+  ' -- "$@"
+}
+CLI_VERSION=$(run_cli --version 2>&1)
+CLI_VERSION_EXIT=$?
+assert "CLI --version exits 0" "[ $CLI_VERSION_EXIT -eq 0 ]"
 assert "CLI --version outputs correct version" "[ '$CLI_VERSION' = 'Reddit MCP Buddy v$PKG_VERSION' ]"
 
-CLI_HELP=$(node dist/cli.js --help 2>&1)
+CLI_HELP=$(run_cli --help 2>&1)
+CLI_HELP_EXIT=$?
+assert "CLI --help exits 0" "[ $CLI_HELP_EXIT -eq 0 ]"
 assert "CLI --help shows usage info" "echo \"$CLI_HELP\" | grep -q 'reddit-mcp-buddy'"
 assert "CLI --help mentions --auth flag" "echo \"$CLI_HELP\" | grep -q '\\-\\-auth'"
 assert "CLI --help mentions --http flag" "echo \"$CLI_HELP\" | grep -q '\\-\\-http'"
