@@ -23,6 +23,9 @@ TEST_HOME="$(mktemp -d)" || { echo "Could not create a home folder for the tests
 export HOME="$TEST_HOME" USERPROFILE="$TEST_HOME"
 trap 'rm -rf "$TEST_HOME"' EXIT
 
+# Reddit settings from the caller's shell never reach a test; each test sets the ones it needs.
+for name in $(env | grep -o '^REDDIT_[A-Za-z0-9_]*'); do unset "$name"; done
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
@@ -1020,9 +1023,11 @@ TOKEN_LOCK_RESULT=$(node --input-type=module -e "
   // Simulate config with expired token
   am['config'] = { clientId: 'x', clientSecret: 'y', expiresAt: 0 };
 
-  // refreshAccessToken will fail (no real Reddit), but lock must clear
-  try { await am.refreshAccessToken(); } catch(e) { /* expected network error */ }
-  const t2 = am['tokenRefreshPromise'] === null;  // Lock cleared after error
+  // The token request fails without leaving this machine, and the lock must clear
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; throw new TypeError('fetch failed'); };
+  try { await am.refreshAccessToken(); } catch(e) { /* expected */ }
+  const t2 = am['tokenRefreshPromise'] === null && requests === 1;  // Lock cleared after error
 
   // Verify isTokenExpired still works after failed refresh
   am['config'].expiresAt = 0;

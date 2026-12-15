@@ -92,6 +92,8 @@ try {
   assert.equal(authedSearch.total_results, 0);
   assert.equal(fetchCalls, 4);
   assert.deepEqual([...new Set(hosts)], ['oauth.reddit.com']);
+  const browsed = await new RedditTools(authed).browseSubreddit({ subreddit: 'programming', sort: 'hot', limit: 10, include_nsfw: false, include_subreddit_info: false });
+  assert.equal(browsed.data_source, 'api', 'browse_subreddit keeps its data_source field');
 
   // An ordinary failure of one subreddit still allows a partial result; missing credentials never do.
   for (const failure of [new Error('subreddit unavailable'), new LoggedOutAccessEndedError()]) {
