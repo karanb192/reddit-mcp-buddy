@@ -37,7 +37,6 @@ function client(mode) {
     authManager: { isAuthenticated: () => true, getHeaders: async () => ({}) },
     rateLimiter: { canMakeRequest: () => true, recordRequest() {}, getErrorMessage: () => 'rate limited' },
     cacheManager: cache,
-    loggedOutAccessEndsAt: Infinity,
   });
   return { api, cache, tools: mode === undefined ? new RedditTools(api) : new RedditTools(api, mode) };
 }
@@ -283,7 +282,7 @@ try {
   assert.deepEqual(ids(await client().tools.browseSubreddit(browse({}))), ['a', 'u', 'n']);
   mockReddit({ browse: UNMARKED });
   assert.deepEqual(ids(await client('always').tools.browseSubreddit(browse({}))), ['a', 'u', 'n', 'b']);
-  // A feed with no marks at all, which is what the logged-out RSS fallback gives.
+  // A listing with no marks at all.
   mockReddit({ browse: [t3('r1', undefined), t3('r2', undefined)] });
   out = await client('never').tools.browseSubreddit(browse({}));
   assert.deepEqual(out.posts, []);

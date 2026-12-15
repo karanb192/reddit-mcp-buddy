@@ -3,8 +3,8 @@
 # Integration tests for reddit-mcp-buddy
 # Tests HTTP server, live Reddit API (all 6 read tools), edge cases, and stdio transport.
 #
-# WARNING: Hits live Reddit API. Without credentials only RSS-backed browse checks run,
-# and only until Reddit ends RSS on 2026-11-13.
+# WARNING: Hits live Reddit API when credentials are set. Without them no request reaches
+# Reddit, and each live check expects the message that says credentials are needed.
 # Takes ~15 minutes due to rate limit pauses.
 #
 # Usage: ./tests/test-integration.sh
@@ -127,16 +127,15 @@ skip_test() {
   echo -e "  ${YELLOW}⊘${NC} $description (skipped: $reason)"
 }
 
-# Reddit blocks the logged-out JSON API, so every tool except browse_subreddit
-# (which has the RSS fallback) legitimately cannot work without credentials.
-# Those checks SKIP when running anonymously instead of failing, so a red
-# integration run always means a real regression.
+# No Reddit tool works without credentials. Checks that need a real answer SKIP
+# when none are set instead of failing, so a red integration run always means a
+# real regression.
 if [ -n "${REDDIT_CLIENT_ID:-}" ] && [ -n "${REDDIT_CLIENT_SECRET:-}" ]; then
   HAS_CREDS=1
 else
   HAS_CREDS=0
 fi
-CRED_SKIP_REASON="requires Reddit credentials (Reddit blocks the anonymous JSON API)"
+CRED_SKIP_REASON="requires Reddit credentials"
 
 assert_contains_authed() {
   if [ "$HAS_CREDS" = "1" ]; then
@@ -154,49 +153,28 @@ assert_authed() {
   fi
 }
 
-# Reddit throttles the logged-out RSS feed per IP (roughly one uncached request
-# per 25-60s), and CI runners share heavily-used addresses. A throttled or
-# blocked response is an environment limitation, not a regression, so these
+# CI runners share heavily-used addresses, and Reddit can throttle them. A
+# throttled response is an environment limitation, not a regression, so these
 # checks SKIP on that signal instead of failing the build.
 is_throttled() {
-  echo "$1" | grep -qE '429|[Rr]ate.limit|rate-limited|Both the JSON API and the RSS fallback failed|whoa there'
+  echo "$1" | grep -qE '429|[Rr]ate.limit|rate-limited|whoa there'
 }
 
-# Reddit can refuse a logged-out aggregate feed (r/all, r/popular) for the
-# runner's IP. That is Reddit policy, not a server regression, so the
-# aggregate checks skip it, but only for the exact feed they requested.
-assert_aggregate_live() {
-  local description="$1"
-  local haystack="$2"
-  local needle="$3"
-  local feed="$4"
-  if [ "$LOGGED_OUT_ENDED" = "1" ]; then
-    assert_logged_out_ended "$description" "$haystack"
-    return
-  fi
-  if echo "$haystack" | grep -q '^{"_raw":"Error: ' && echo "$haystack" | grep -qF "refused the logged-out RSS feed for r/${feed} (HTTP 403)"; then
-    skip_test "$description" "Reddit refused the logged-out r/${feed} feed (HTTP 403)"
-  else
-    assert_contains_live "$description" "$haystack" "$needle"
-  fi
-}
-
-# Once Reddit's RSS feeds end, a logged-out server answers every Reddit call
-# with one credentials message, so the live checks assert that message instead.
-assert_logged_out_ended() {
-  assert_contains "$1 (logged out after the RSS cutoff: says credentials are needed)" "$2" "Reddit ended logged-out RSS access on 2026-11-13"
+# Without credentials the server answers every Reddit call with one message,
+# so the live checks assert that message instead.
+assert_needs_credentials() {
+  assert_contains "$1 (no credentials: says credentials are needed)" "$2" "Reddit ended logged-out RSS access on 2026-11-13"
 }
 
 assert_contains_live() {
   local description="$1"
   local haystack="$2"
   local needle="$3"
-  if [ "$LOGGED_OUT_ENDED" = "1" ]; then
-    assert_logged_out_ended "$description" "$haystack"
+  if [ "$NO_CREDS" = "1" ]; then
+    assert_needs_credentials "$description" "$haystack"
     return
   fi
-  # A feed refusal is not throttling; only assert_aggregate_live may skip it.
-  if is_throttled "$haystack" && ! echo "$haystack" | grep -q 'refused the logged-out RSS feed'; then
+  if is_throttled "$haystack"; then
     skip_test "$description" "Reddit throttled the request (HTTP 429)"
   else
     assert_contains "$description" "$haystack" "$needle"
@@ -206,7 +184,7 @@ assert_contains_live() {
 # Rate limit aware wait
 rate_limit_guard() {
   # No request reaches Reddit in this state, so there is no window to wait out.
-  [ "$LOGGED_OUT_ENDED" = "1" ] && return
+  [ "$NO_CREDS" = "1" ] && return
   API_CALLS=$((API_CALLS + 1))
   API_CALLS_SINCE_WAIT=$((API_CALLS_SINCE_WAIT + 1))
 
@@ -313,12 +291,9 @@ fi
 
 PKG_VERSION=$(node -p "require('./package.json').version")
 
-LOGGED_OUT_ENDED=0
-if [ "$HAS_CREDS" = "0" ]; then
-  LOGGED_OUT_ENDED=$(node --input-type=module -e 'import { LOGGED_OUT_ACCESS_ENDS_AT } from "./dist/services/reddit-api.js"; process.stdout.write(Date.now() >= LOGGED_OUT_ACCESS_ENDS_AT ? "1" : "0")')
-fi
-if [ "$LOGGED_OUT_ENDED" = "1" ]; then
-  echo -e "${YELLOW}No credentials and Reddit's logged-out RSS access has ended: live checks expect the credentials message.${NC}"
+NO_CREDS=$((1 - HAS_CREDS))
+if [ "$NO_CREDS" = "1" ]; then
+  echo -e "${YELLOW}No credentials: live checks expect the message that says credentials are needed.${NC}"
 fi
 echo -e "${BOLD}Testing reddit-mcp-buddy v${PKG_VERSION}${NC}"
 echo ""
@@ -452,7 +427,7 @@ assert_contains "Unknown tool returns error" "$UNKNOWN_TOOL" "Unknown tool"
 # ═══════════════════════════════════════════════════════════════════════════════
 
 log_section "SECTION 4: MCP Tool Integration Tests (Live Reddit API)"
-echo -e "  ${YELLOW}Note: without credentials only RSS-backed browse checks run (until 2026-11-13). Script will pause between batches.${NC}"
+echo -e "  ${YELLOW}Note: with credentials the script pauses between batches of live requests.${NC}"
 
 # --------------------------------------------------------------------------
 # 4a. browse_subreddit
@@ -478,7 +453,7 @@ assert_contains_live "browse_subreddit top/month: returns posts" "$BROWSE_TOP" '
 # Test 3: Special subreddit "all" with rising
 rate_limit_guard
 BROWSE_ALL=$(call_tool "browse_subreddit" '{"subreddit":"all","sort":"rising","limit":2}')
-assert_aggregate_live "browse_subreddit r/all rising: works" "$BROWSE_ALL" '"posts"' "all/rising"
+assert_contains_live "browse_subreddit r/all rising: works" "$BROWSE_ALL" '"posts"'
 
 # Test 4: NSFW filtering (default=false)
 assert_not_contains "browse_subreddit: NSFW filtered out by default" "$BROWSE_HOT" '"nsfw":true'
@@ -507,7 +482,7 @@ assert_contains_live "browse_subreddit new sort: returns posts" "$BROWSE_NEW" '"
 # Test 9: special subreddit "popular"
 rate_limit_guard
 BROWSE_POPULAR=$(call_tool "browse_subreddit" '{"subreddit":"popular","limit":2}')
-assert_aggregate_live "browse_subreddit r/popular: works" "$BROWSE_POPULAR" '"posts"' "popular/hot"
+assert_contains_live "browse_subreddit r/popular: works" "$BROWSE_POPULAR" '"posts"'
 
 # --------------------------------------------------------------------------
 # 4b. search_reddit
@@ -522,8 +497,8 @@ assert_contains_authed "search_reddit global: has total_results" "$SEARCH_GLOBAL
 # Multi-subreddit search with Promise.allSettled (NEW)
 rate_limit_guard_double  # 2 parallel subreddit searches
 SEARCH_MULTI=$(call_tool "search_reddit" '{"query":"python","subreddits":["programming","learnprogramming"],"limit":4}')
-if [ "$LOGGED_OUT_ENDED" = "1" ]; then
-  assert_logged_out_ended "search_reddit multi-subreddit" "$SEARCH_MULTI"
+if [ "$NO_CREDS" = "1" ]; then
+  assert_needs_credentials "search_reddit multi-subreddit" "$SEARCH_MULTI"
   assert_not_contains "search_reddit multi-subreddit: no misleading per-subreddit failure" "$SEARCH_MULTI" "Search failed for all subreddits"
 else
   assert_contains_authed "search_reddit multi-subreddit (NEW allSettled): returns results" "$SEARCH_MULTI" '"results"'
@@ -772,11 +747,7 @@ FIND_CHECK=$(echo "$FIND_SUBS" | node -e "
 assert_authed "find_subreddits: candidates confirmed, unknown name in not_found, search suggestions added" "[ '$FIND_CHECK' = 'pass' ]"
 if [ "$HAS_CREDS" = "0" ]; then
   FIND_LOGGED_OUT=$(call_tool "find_subreddits" '{"query":"python","candidates":["learnpython"]}')
-  if [ "$LOGGED_OUT_ENDED" = "1" ]; then
-    assert_logged_out_ended "find_subreddits without credentials" "$FIND_LOGGED_OUT"
-  else
-    assert_contains "find_subreddits without credentials: says credentials are needed" "$FIND_LOGGED_OUT" "existing approved Reddit API credentials"
-  fi
+  assert_needs_credentials "find_subreddits" "$FIND_LOGGED_OUT"
   assert_not_contains "find_subreddits without credentials: no misleading not-found" "$FIND_LOGGED_OUT" "does not exist"
 fi
 
@@ -823,20 +794,20 @@ log_subsection "5b. Nonexistent Resources"
 rate_limit_guard
 ERR_BAD_SUB=$(call_tool "browse_subreddit" '{"subreddit":"thisisnotarealsubreddit999xyz","limit":1}')
 assert_contains "browse_subreddit nonexistent: returns error" "$ERR_BAD_SUB" "_error\|Error\|error\|not exist\|Not found\|inaccessible"
-if [ "$LOGGED_OUT_ENDED" = "1" ]; then
+if [ "$NO_CREDS" = "1" ]; then
   # Valid name, so the call passes input validation; no request reaches Reddit in this state.
   ERR_ENDED_SUB=$(call_tool "browse_subreddit" '{"subreddit":"notreal999xyz","limit":1}')
-  assert_logged_out_ended "browse_subreddit unknown subreddit" "$ERR_ENDED_SUB"
-  assert_not_contains "browse_subreddit unknown subreddit after the RSS cutoff: no misleading not-found" "$ERR_ENDED_SUB" "does not exist"
+  assert_needs_credentials "browse_subreddit unknown subreddit" "$ERR_ENDED_SUB"
+  assert_not_contains "browse_subreddit unknown subreddit without credentials: no misleading not-found" "$ERR_ENDED_SUB" "does not exist"
 fi
 
 rate_limit_guard
 ERR_BAD_USER=$(call_tool "user_analysis" '{"username":"thisisnotarealuser999xyzabc","posts_limit":1,"comments_limit":0}')
 assert_contains "user_analysis nonexistent user: returns error" "$ERR_BAD_USER" "_error\|Error\|error\|not found\|Not found"
-if [ "$LOGGED_OUT_ENDED" = "1" ]; then
+if [ "$NO_CREDS" = "1" ]; then
   ERR_ENDED_USER=$(call_tool "user_analysis" '{"username":"notreal999xyz","posts_limit":1,"comments_limit":0}')
-  assert_logged_out_ended "user_analysis unknown user" "$ERR_ENDED_USER"
-  assert_not_contains "user_analysis unknown user after the RSS cutoff: no misleading not-found" "$ERR_ENDED_USER" "not found"
+  assert_needs_credentials "user_analysis unknown user" "$ERR_ENDED_USER"
+  assert_not_contains "user_analysis unknown user without credentials: no misleading not-found" "$ERR_ENDED_USER" "not found"
 fi
 
 # Multi-subreddit search with nonexistent subreddits (Reddit search API returns empty, not 404)
