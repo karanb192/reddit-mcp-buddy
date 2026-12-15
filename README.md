@@ -456,7 +456,7 @@ Reddit MCP Buddy is designed with privacy and transparency in mind. Here's how y
 - **No Third Parties**: All data flows directly between your machine, Reddit's API, and your AI assistant
 
 ### Local Storage
-- **Authentication Credentials** (optional):
+- **Authentication Credentials** (only if you run `--auth`):
   - Stored locally in `~/.reddit-mcp-buddy/auth.json` when using `--auth` CLI setup
   - Passwords are **never** written to disk - only used in-memory for OAuth token exchange
   - Environment variables (recommended for Claude Desktop) are never persisted by this server
