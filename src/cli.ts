@@ -208,10 +208,7 @@ async function setupAuth() {
       }
 
       console.error('\nError:', error.message);
-
-      // Clear invalid config and password from memory
-      await authManager.clear();
-      password = ''; // Clear password from memory
+      console.error('Credentials saved before this attempt, if any, were left as they were.');
       process.exit(1);
     } finally {
       // Always clear password from memory after use

@@ -17,6 +17,12 @@ TOTAL=0
 FAILURES=()
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
+# Every test runs in a home folder of its own, so none can read or change the real
+# ~/.reddit-mcp-buddy/auth.json. Windows resolves the home folder from USERPROFILE.
+TEST_HOME="$(mktemp -d)" || { echo "Could not create a home folder for the tests"; exit 1; }
+export HOME="$TEST_HOME" USERPROFILE="$TEST_HOME"
+trap 'rm -rf "$TEST_HOME"' EXIT
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
@@ -2270,6 +2276,7 @@ assert "API retries return long waits immediately and preserve transient recover
 assert "No credentials: every read says credentials are needed, before any cache read or request" "node tests/no-credentials-unit.mjs"
 assert "OAuth refresh auth: grants, scopes, credential isolation, and redacted failures" "node tests/auth-refresh-unit.mjs"
 assert "OAuth consent CLI: loopback callback, state check, code exchange, scopes, and token file" "node tests/oauth-consent-unit.mjs"
+assert "--auth setup: a refused or unreachable login keeps the saved credentials; a working one replaces them" "node tests/auth-setup-unit.mjs"
 assert "Tool input: calls over 1000 array elements and object keys are refused before validation" "node tests/tool-input-unit.mjs"
 assert "Security: HTTP body limit counts bytes, upstream error text is capped" "node tests/security-unit.mjs"
 assert "find_subreddits: two requests, name check, NSFW filter, odd responses, cache, and the credentials error" "node tests/find-subreddits-unit.mjs"
