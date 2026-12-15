@@ -3,7 +3,7 @@
  */
 
 import { z } from 'zod';
-import { RedditAPI, RSS_UNKNOWN_SCORE, LoggedOutAccessEndedError, CredentialsRequiredError, matchShareLink, parsePostPath, parseRedditUrl } from '../services/reddit-api.js';
+import { RedditAPI, LoggedOutAccessEndedError, matchShareLink, parsePostPath, parseRedditUrl } from '../services/reddit-api.js';
 import { ContentProcessor } from '../services/content-processor.js';
 import { RedditListing, RedditPost } from '../types/reddit.types.js';
 import { NsfwMode, resolveIncludeNsfw, hidesNsfw, lockedOut, nsfwHint, nsfwHiddenNote, NSFW_NEVER_MESSAGE, INCLUDE_NSFW_DESCRIPTION } from '../core/nsfw.js';
@@ -158,34 +158,6 @@ function shapeSubreddit(data: any, source: SubredditSource, fetchedAt: number): 
     nsfw: typeof data.over18 === 'boolean' ? data.over18 : null,
     source,
     confirmed_exists: true,
-  };
-}
-
-/**
- * Shape RSS-sourced posts for consumption by an LLM.
- *
- * Reddit's public Atom feed (used as the credential-free fallback) does not
- * include engagement metrics — score, num_comments and upvote_ratio are absent.
- * The API client marks those fields with RSS_UNKNOWN_SCORE; here they are
- * normalized to null and an explanatory note is attached so the model treats
- * them as unavailable rather than inferring popularity from placeholder values.
- *
- * The feed also carries no per-post over_18 flag, so the include_nsfw filter
- * cannot apply to RSS results — nsfw is set to null and the note discloses it.
- * (Reddit's logged-out feed refuses NSFW subreddits outright with an error,
- * but individual posts inside SFW subreddits come with no flag to check.)
- */
-function shapeRssPosts(posts: any[]): { posts: any[]; note: string } {
-  const cleaned = posts.map(p => ({
-    ...p,
-    score: p.score === RSS_UNKNOWN_SCORE ? null : p.score,
-    num_comments: p.num_comments === RSS_UNKNOWN_SCORE ? null : p.num_comments,
-    upvote_ratio: p.upvote_ratio ?? null,
-    nsfw: p.nsfw ?? null,
-  }));
-  return {
-    posts: cleaned,
-    note: 'Served from Reddit\'s public RSS feed (credential-free fallback used because the JSON API was unavailable). score, num_comments, and upvote_ratio are not provided by RSS and are null — do not infer or estimate popularity from them. NSFW flags are also not provided (nsfw is null), so the include_nsfw filter does not apply to these posts; Reddit\'s logged-out feed blocks NSFW subreddits entirely, but posts within other subreddits are unfiltered.',
   };
 }
 
@@ -372,8 +344,7 @@ export class RedditTools {
       }
     );
 
-    // Filter NSFW content unless requested. RSS-sourced posts carry no
-    // over_18 flag and pass through — disclosed via the note in shapeRssPosts.
+    // Filter NSFW content unless requested.
     // Filter into a NEW array: `listing` is the cached object by reference, so
     // reassigning its children would shrink the shared cache entry (the cache
     // key does not include include_nsfw).
@@ -402,21 +373,11 @@ export class RedditTools {
       link_flair_text: child.data.link_flair_text,
     }));
 
-    const dataSource = listing.data._source ?? 'api';
-
     let result: any = {
       posts,
       total_posts: posts.length,
-      data_source: dataSource,
+      data_source: 'api',
     };
-
-    // When data came from the RSS fallback, engagement metrics are unavailable.
-    // Shape them so the LLM doesn't fabricate popularity numbers.
-    if (dataSource === 'rss') {
-      const shaped = shapeRssPosts(posts);
-      result.posts = shaped.posts;
-      result.note = shaped.note;
-    }
 
     if (nsfwHidden > 0) {
       result.nsfw_hidden = nsfwHidden;
@@ -483,8 +444,7 @@ export class RedditTools {
         // Use allSettled to handle individual subreddit failures gracefully
         const allResults = await Promise.allSettled(searchPromises);
 
-        // The shutdown applies to every subreddit. Preserve it even if another search
-        // completed just before the cutoff, instead of suggesting different subreddit names.
+        // Missing credentials fail every subreddit alike: report that, not a list of subreddits to try next.
         for (const result of allResults) {
           if (result.status === 'rejected' && result.reason instanceof LoggedOutAccessEndedError) {
             throw result.reason;
@@ -882,8 +842,7 @@ export class RedditTools {
     const rejections = [searchOutcome, namesOutcome]
       .filter((o): o is PromiseRejectedResult => o.status === 'rejected')
       .map(o => o.reason);
-    const accessError = rejections.find(e => e instanceof LoggedOutAccessEndedError)
-      ?? rejections.find(e => e instanceof CredentialsRequiredError);
+    const accessError = rejections.find(e => e instanceof LoggedOutAccessEndedError);
     if (accessError) {
       throw accessError;
     }

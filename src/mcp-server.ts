@@ -272,10 +272,8 @@ export async function createSharedServices(): Promise<SharedServices> {
     cacheManager,
   });
 
-  if (redditAPI.loggedOutAccessEnded()) {
+  if (!authManager.isAuthenticated()) {
     console.error(`⛔ No Reddit credentials configured. ${LOGGED_OUT_ENDED_MESSAGE}`);
-  } else if (!authManager.isAuthenticated()) {
-    console.error('⚠️  No Reddit credentials configured. Reddit ends logged-out RSS access on 2026-11-13; after that every Reddit tool needs existing approved Reddit API credentials (see README Authentication).');
   }
 
   // Server-owned write state. Created ONCE per process, NEVER per request:

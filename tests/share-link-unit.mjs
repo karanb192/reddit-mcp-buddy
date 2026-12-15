@@ -47,7 +47,6 @@ function makeApi(isAuthenticated = () => true, timeout) {
     authManager: { isAuthenticated, getUserAgent: () => 'ShareTest/2.0' },
     rateLimiter: { canMakeRequest: () => allow, recordRequest() { recorded++; }, getErrorMessage: () => 'rate limit reached' },
     cacheManager: cache,
-    loggedOutAccessEndsAt: 0,
     timeout,
   });
   return { api, cache };

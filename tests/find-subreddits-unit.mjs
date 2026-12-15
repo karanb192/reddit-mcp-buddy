@@ -4,10 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   RedditAPI,
-  LOGGED_OUT_ACCESS_ENDS_AT,
   LOGGED_OUT_ENDED_MESSAGE,
-  CREDENTIALS_REQUIRED_MESSAGE,
-  CredentialsRequiredError,
+  LoggedOutAccessEndedError,
 } from '../dist/services/reddit-api.js';
 import { RedditTools, findSubredditsSchema } from '../dist/tools/index.js';
 import { CacheManager } from '../dist/core/cache.js';
@@ -26,14 +24,13 @@ const originalFetch = globalThis.fetch;
 const caches = [];
 let requests = [];
 
-function client({ authenticated = true, endsAt = Infinity } = {}) {
+function client({ authenticated = true } = {}) {
   const cache = new CacheManager();
   caches.push(cache);
   const api = new RedditAPI({
     authManager: { isAuthenticated: () => authenticated, getHeaders: async () => ({}) },
     rateLimiter: { canMakeRequest: () => true, recordRequest() {}, getErrorMessage: () => 'rate limited' },
     cacheManager: cache,
-    loggedOutAccessEndsAt: endsAt,
   });
   return { api, cache, tools: new RedditTools(api) };
 }
@@ -67,7 +64,6 @@ function mockReddit({ search, info }) {
 }
 
 const parse = input => findSubredditsSchema.parse(input);
-const misleading = /does not exist|not found|private|quarantined|banned|nsfw|inaccessible/i;
 
 try {
   // Schema: names are cleaned, bounds hold, and only single subreddit names are accepted.
@@ -343,35 +339,17 @@ try {
   mockReddit({ search: new Response('upstream', { status: 500 }), info: listing([]) });
   await assert.rejects(client().tools.findSubreddits(parse({ query: 'q' })), /500/);
 
-  // Without credentials, before the cutoff: the credentials error, raised before any cache read or request.
+  // Without credentials: the same error every other tool gives, raised before any cache read or request.
   mockReddit({ search: listing([t5('python')]), info: listing([t5('python')]) });
   const loggedOut = client({ authenticated: false });
   loggedOut.cache.set(CacheManager.createKey('subreddit-search', 'q', 30, 'sfw'), { fetched_at: 0, listing: listing([t5('python')]) });
-  const isCredentialsError = e =>
-    e instanceof CredentialsRequiredError && e.status === 403 && e.message === CREDENTIALS_REQUIRED_MESSAGE;
-  await assert.rejects(loggedOut.tools.findSubreddits(parse({ query: 'q' })), isCredentialsError);
-  await assert.rejects(loggedOut.tools.findSubreddits(parse({ query: 'q', candidates: ['python'] })), isCredentialsError);
-  await assert.rejects(loggedOut.api.searchSubreddits('q'), isCredentialsError);
-  await assert.rejects(loggedOut.api.getSubredditsByName(['python']), isCredentialsError);
+  const needsCredentials = e =>
+    e instanceof LoggedOutAccessEndedError && e.status === 403 && e.message === LOGGED_OUT_ENDED_MESSAGE;
+  await assert.rejects(loggedOut.tools.findSubreddits(parse({ query: 'q' })), needsCredentials);
+  await assert.rejects(loggedOut.tools.findSubreddits(parse({ query: 'q', candidates: ['python'] })), needsCredentials);
+  await assert.rejects(loggedOut.api.searchSubreddits('q'), needsCredentials);
+  await assert.rejects(loggedOut.api.getSubredditsByName(['python']), needsCredentials);
   assert.equal(requests.length, 0);
-  assert.ok(CREDENTIALS_REQUIRED_MESSAGE.includes('existing approved Reddit API credentials'));
-  assert.ok(!/apply|request access/i.test(CREDENTIALS_REQUIRED_MESSAGE), 'new users cannot apply any more');
-  assert.ok(!misleading.test(CREDENTIALS_REQUIRED_MESSAGE.replace('not a problem with the subreddit names', '')));
-
-  // Without credentials, after the cutoff: the shutdown error, the same one every other tool gives.
-  const ended = client({ authenticated: false, endsAt: LOGGED_OUT_ACCESS_ENDS_AT });
-  Date.now = () => LOGGED_OUT_ACCESS_ENDS_AT + 1;
-  await assert.rejects(ended.tools.findSubreddits(parse({ query: 'q', candidates: ['python'] })),
-    e => e.message === LOGGED_OUT_ENDED_MESSAGE && e.status === 403);
-  assert.equal(requests.length, 0);
-  Date.now = realNow;
-
-  // Credentials are unaffected by the cutoff.
-  Date.now = () => LOGGED_OUT_ACCESS_ENDS_AT + 86400000;
-  mockReddit({ search: listing([t5('python')]), info: listing([]) });
-  const afterCutoff = await client({ authenticated: true, endsAt: LOGGED_OUT_ACCESS_ENDS_AT }).tools.findSubreddits(parse({ query: 'q' }));
-  assert.equal(afterCutoff.total_results, 1);
-  Date.now = realNow;
 
   await assert.rejects(client().api.getSubredditsByName([]), /1 to 100/);
   await assert.rejects(client().api.getSubredditsByName(Array.from({ length: 101 }, (_, i) => `s${i}x`)), /1 to 100/);
@@ -399,8 +377,7 @@ try {
   assert.ok(!/apply/i.test(def.description));
   const call = await mcp.handlers['tools/call']({ name: 'find_subreddits', arguments: { query: 'q', candidates: ['python'] } });
   assert.equal(call.isError, true);
-  const expected = Date.now() >= LOGGED_OUT_ACCESS_ENDS_AT ? LOGGED_OUT_ENDED_MESSAGE : CREDENTIALS_REQUIRED_MESSAGE;
-  assert.equal(call.content[0].text, `Error: ${expected}`);
+  assert.equal(call.content[0].text, `Error: ${LOGGED_OUT_ENDED_MESSAGE}`);
   const invalid = await mcp.handlers['tools/call']({ name: 'find_subreddits', arguments: { query: 'q', limit: 0 } });
   assert.equal(invalid.isError, true);
   assert.equal(requests.length, 0);
