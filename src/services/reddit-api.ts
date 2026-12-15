@@ -25,8 +25,6 @@ export interface RedditAPIOptions {
   rateLimiter: RateLimiter;
   cacheManager: CacheManager;
   timeout?: number;
-  /** Epoch ms from which logged-out reads are refused. Defaults to LOGGED_OUT_ACCESS_ENDS_AT. */
-  loggedOutAccessEndsAt?: number;
 }
 
 export interface SubmitPostParams {
@@ -74,24 +72,6 @@ interface WriteEnvelope<T> {
   };
 }
 
-/**
- * Sentinel for engagement metrics that RSS feeds don't provide.
- * -1 is unambiguous (real Reddit scores can be negative but never below the
- * post's own downvotes; num_comments is never negative), so the tools layer
- * can detect "unknown" and decide how to present it to the LLM.
- */
-export const RSS_UNKNOWN_SCORE = -1;
-
-/**
- * Reddit stops supporting RSS feeds on 2026-11-13 (changelog, October 8, 2026), and those feeds
- * are the only data a logged-out server still gets. Nobody can see in advance how a retired feed
- * will answer (404, 403, an HTML page, a redirect, an empty feed), and each of those would surface
- * as a misleading "subreddit does not exist", so from this instant logged-out reads fail with
- * LOGGED_OUT_ENDED_MESSAGE without contacting Reddit. Midnight UTC is 05:30 IST and 16:00 Pacific
- * on the 12th, so the switch is in place before Reddit's US working day on the 13th.
- */
-export const LOGGED_OUT_ACCESS_ENDS_AT = Date.UTC(2026, 10, 13);
-
 const CREDENTIALS_NEEDED =
   'existing approved Reddit API credentials (REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET; see README -> Authentication). ' +
   'Reddit starts closing API access on 2027-01-12 for apps whose owners have not registered them at ' +
@@ -103,7 +83,11 @@ export const LOGGED_OUT_ENDED_MESSAGE =
   '2026-10-31, so this server needs ' + CREDENTIALS_NEEDED +
   ' This is not a problem with the subreddit, post, or user you asked for.';
 
-/** An access-wide failure that aggregating callers must not hide as a subreddit failure. */
+/**
+ * Thrown by every read when no credentials are configured, before any cache read or request. Reddit's
+ * logged-out feeds are gone, so nothing can be read without them. Aggregating callers rethrow it unchanged,
+ * so it is never reported as a failure of one subreddit.
+ */
 export class LoggedOutAccessEndedError extends Error {
   readonly status = 403;
 
@@ -113,30 +97,11 @@ export class LoggedOutAccessEndedError extends Error {
   }
 }
 
-export const CREDENTIALS_REQUIRED_MESSAGE =
-  'This tool has no logged-out mode. It needs ' + CREDENTIALS_NEEDED +
-  ' This is not a problem with the subreddit names or topic you asked about.';
-
-/** A credentials-only read was called without credentials. Raised before any cache read or request. */
-export class CredentialsRequiredError extends Error {
-  readonly status = 403;
-
-  constructor() {
-    super(CREDENTIALS_REQUIRED_MESSAGE);
-    this.name = 'CredentialsRequiredError';
-  }
-}
-
 /** A Reddit response together with the time it was fetched, so callers can say how fresh it is. */
 export interface FetchedListing<T> {
   fetched_at: number;
   listing: RedditListing<T>;
 }
-
-// Appended to logged-out RSS failures before the cutoff, in case Reddit turns the feeds off early.
-const RSS_ENDING_NOTE =
-  ' If every subreddit fails this way, Reddit may already have ended logged-out RSS access ' +
-  '(announced for 2026-11-13); this server then needs ' + CREDENTIALS_NEEDED;
 
 /** A subreddit name in a reddit.com path. Profile subreddits (u_<username>) can contain hyphens, like usernames. */
 const SUBREDDIT_IN_PATH = String.raw`u_[A-Za-z0-9_-]{3,20}|\w+`;
@@ -198,21 +163,6 @@ export class RedditAPI {
   private readonly MAX_AUTO_RETRY_WAIT_MS = 5000;
   private readonly INITIAL_BACKOFF_MS = 100;
   private readonly BACKOFF_MULTIPLIER = 2;
-  // Set when the anonymous .json API is proven blocked for this IP: it
-  // returned 403 while the RSS fallback succeeded, so Reddit itself was
-  // reachable and the subreddit is public — the 403 can only be the
-  // IP-level policy block. While active, cache-miss browses skip the doomed
-  // .json probe (saves a rate-limit slot and ~0.5s per call). Time-limited
-  // so a network/IP change heals without a restart.
-  private anonJsonBlockedUntil = 0;
-  private readonly ANON_JSON_BLOCK_TTL_MS = 15 * 60 * 1000;
-  // Shown by the tools that have no credential-free fallback. Saying
-  // "private or quarantined" here sends the model off trying other
-  // subreddits when the real cause is the logged-out IP block.
-  private readonly ANON_BLOCKED_MESSAGE =
-    'Reddit rejected logged-out API access. This tool needs ' + CREDENTIALS_NEEDED +
-    ' Without credentials, browse_subreddit reads Reddit\'s RSS feeds only until Reddit ends them on 2026-11-13.';
-  private readonly loggedOutAccessEndsAt: number;
   // Rules-family reads (rules, requirements, about, flairs) share one TTL so
   // invalidation and expiry behave uniformly across the aggregate rules tool.
   private readonly RULES_TTL_MS = 15 * 60 * 1000;
@@ -222,41 +172,13 @@ export class RedditAPI {
     this.rateLimiter = options.rateLimiter;
     this.cache = options.cacheManager;
     this.timeout = options.timeout ?? 10000; // Increased timeout to 10 seconds
-    this.loggedOutAccessEndsAt = options.loggedOutAccessEndsAt ?? LOGGED_OUT_ACCESS_ENDS_AT;
   }
 
-  /** True once Reddit's logged-out RSS access has ended and no credentials are configured. */
-  loggedOutAccessEnded(): boolean {
-    return !this.auth.isAuthenticated() && Date.now() >= this.loggedOutAccessEndsAt;
-  }
-
-  // Runs before the cache as well as before the network, so a feed cached minutes before the
-  // cutoff cannot make a logged-out server look like it still works.
-  private assertLoggedOutAccessOpen(): void {
-    if (this.loggedOutAccessEnded()) {
-      throw new LoggedOutAccessEndedError();
-    }
-  }
-
-  // The shutdown check runs first so that after the cutoff every logged-out read reports the same error.
-  private assertCredentialed(): void {
-    this.assertLoggedOutAccessOpen();
+  // Runs before the cache as well as before the network, so a server without credentials never answers
+  // from a cached response.
+  private assertCredentials(): void {
     if (!this.auth.isAuthenticated()) {
-      throw new CredentialsRequiredError();
-    }
-  }
-
-  private anonBlockedError(): Error {
-    return this.httpError(this.ANON_BLOCKED_MESSAGE, 403);
-  }
-
-  /**
-   * Fail fast when the anonymous .json API is known to be blocked: these
-   * tools have no RSS fallback, so the request can only end in a 403.
-   */
-  private assertAnonJsonAllowed(): void {
-    if (!this.auth.isAuthenticated() && Date.now() < this.anonJsonBlockedUntil) {
-      throw this.anonBlockedError();
+      throw new LoggedOutAccessEndedError();
     }
   }
 
@@ -272,7 +194,7 @@ export class RedditAPI {
       after?: string;
     } = {}
   ): Promise<RedditListing<RedditPost>> {
-    this.assertLoggedOutAccessOpen();
+    this.assertCredentials();
     // Validate and clean subreddit name
     if (!subreddit || subreddit.trim() === '') {
       throw new Error('Subreddit name is required. Try "programming", "technology", "news", or "AskReddit"');
@@ -309,270 +231,14 @@ export class RedditAPI {
     // All subreddits use /r/ prefix
     const endpoint = `/r/${encodeURIComponent(subreddit)}/${sort}.json`;
 
-    // Make request, with a credential-free RSS fallback.
-    // Reddit network-blocks the unauthenticated .json API from many IPs
-    // (403 "Blocked" from snooserv) regardless of headers. The public Atom
-    // feed (.rss) still serves without auth, so fall back to it when we have
-    // no token. Authenticated requests go to oauth.reddit.com and don't need this.
-    let data: RedditListing<RedditPost>;
-    if (!this.auth.isAuthenticated() && Date.now() < this.anonJsonBlockedUntil) {
-      // JSON recently proven blocked — go straight to RSS.
-      data = await this.browseSubredditViaRSS(subreddit, sort, { limit, time });
-    } else {
-      try {
-        data = await this.get<RedditListing<RedditPost>>(
-          `${endpoint}?${params.toString()}`
-        );
-        data.data._source = 'api';
-      } catch (error) {
-        if (this.auth.isAuthenticated()) {
-          throw error; // OAuth path should work; don't mask real failures
-        }
-        this.assertLoggedOutAccessOpen();
-        console.error(`⚠️ Anonymous .json failed (${error instanceof Error ? error.message : error}). Falling back to RSS feed.`);
-        try {
-          data = await this.browseSubredditViaRSS(subreddit, sort, { limit, time });
-          // RSS worked while .json failed. Latch the skip only on the
-          // block's signature (403): a transient .json 500/timeout must not
-          // degrade the whole session, and a genuinely private/nonexistent
-          // subreddit can't reach here because its RSS feed fails too.
-          if ((error as { status?: number }).status === 403) {
-            this.anonJsonBlockedUntil = Date.now() + this.ANON_JSON_BLOCK_TTL_MS;
-          }
-        } catch (rssError) {
-          // RSS may have crossed the cutoff after the JSON probe failed. Do not wrap the
-          // shutdown message with the earlier, potentially misleading resource error.
-          this.assertLoggedOutAccessOpen();
-          // Surface both failures so the cause is clear; the RSS status is the one the caller can act on
-          const message =
-            `Both the JSON API and the RSS fallback failed for r/${subreddit}. ` +
-            `API: ${error instanceof Error ? error.message : error}. ` +
-            `RSS: ${rssError instanceof Error ? rssError.message : rssError}`;
-          const rssStatus = (rssError as { status?: number }).status;
-          throw rssStatus ? this.httpError(message, rssStatus) : new Error(message);
-        }
-      }
-    }
+    const data = await this.get<RedditListing<RedditPost>>(
+      `${endpoint}?${params.toString()}`
+    );
 
     // Cache result
     this.cache.set(cacheKey, data);
 
     return data;
-  }
-
-  /**
-   * Browse a subreddit via Reddit's public Atom (RSS) feed.
-   * Credential-free fallback used when the unauthenticated JSON API is blocked.
-   * NOTE: RSS lacks engagement metrics (score, num_comments, upvote_ratio).
-   */
-  private async browseSubredditViaRSS(
-    subreddit: string,
-    sort: 'hot' | 'new' | 'top' | 'rising' | 'controversial',
-    options: { limit?: number; time?: string } = {}
-  ): Promise<RedditListing<RedditPost>> {
-    const { limit = 25, time } = options;
-
-    const params = new URLSearchParams({ limit: String(limit) });
-    if (time && (sort === 'top' || sort === 'controversial')) {
-      params.append('t', time);
-    }
-
-    let xml: string;
-    try {
-      xml = await this.getRSS(`/r/${encodeURIComponent(subreddit)}/${sort}/.rss?${params.toString()}`);
-    } catch (error) {
-      // A call that crosses the cutoff must not report the retired feed's answer as a subreddit problem.
-      this.assertLoggedOutAccessOpen();
-      // Once the JSON probe is skipped (anonJsonBlockedUntil), these errors
-      // reach the user directly — give them subreddit context instead of a
-      // bare "RSS feed request failed (NNN)".
-      const status = (error as { status?: number }).status;
-      if (status === 404) {
-        throw this.httpError(`Not found - r/${subreddit} does not exist or is inaccessible.${RSS_ENDING_NOTE}`, 404);
-      }
-      if (status === 403 && /^(all|popular)$/i.test(subreddit)) {
-        // Aggregates cannot be private or quarantined; Reddit is refusing this logged-out feed.
-        throw this.httpError(`Reddit refused the logged-out RSS feed for r/${subreddit}/${sort} (HTTP 403). Try another sort or a specific subreddit.${RSS_ENDING_NOTE}`, 403);
-      }
-      if (status === 403) {
-        throw this.httpError(`Cannot access r/${subreddit} - it may be private, quarantined, or NSFW (Reddit's logged-out feed refuses NSFW subreddits).${RSS_ENDING_NOTE}`, 403);
-      }
-      if (status === 429) {
-        throw this.httpError(`Reddit rate-limited the RSS feed for r/${subreddit}. ${error instanceof Error ? error.message : 'Wait before retrying.'}`, 429);
-      }
-      if (error instanceof Error && !/timed out|rate limit/i.test(error.message)) {
-        throw this.httpError(`${error.message}.${RSS_ENDING_NOTE}`, status ?? 502);
-      }
-      throw error;
-    }
-    return this.parseAtomFeed(xml, subreddit);
-  }
-
-  /**
-   * Private: Decode XML/HTML entities found in Atom feed text.
-   */
-  private decodeEntities(text: string): string {
-    return text
-      .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-      .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10)))
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&apos;/g, "'")
-      .replace(/&amp;/g, '&'); // must run last
-  }
-
-  /**
-   * Private: Parse a Reddit Atom feed into the same RedditListing<RedditPost>
-   * shape the rest of the pipeline expects. Engagement fields are unknown from
-   * RSS and are left at sentinel values (see RSS_UNKNOWN_SCORE) for the tools
-   * layer to represent to the LLM.
-   */
-  private parseAtomFeed(xml: string, fallbackSubreddit: string): RedditListing<RedditPost> {
-    const children: RedditListing<RedditPost>['data']['children'] = [];
-
-    const entryMatches = xml.match(/<entry>([\s\S]*?)<\/entry>/g) || [];
-    for (const entryXml of entryMatches) {
-      const pick = (tag: string): string | undefined => {
-        const m = entryXml.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\/${tag}>`));
-        return m ? m[1].trim() : undefined;
-      };
-
-      const rawId = pick('id') || '';
-      const id = rawId.replace(/^t3_/, '');
-      if (!id) continue;
-
-      const title = this.decodeEntities(pick('title') || '');
-
-      const authorMatch = entryXml.match(/<name>([\s\S]*?)<\/name>/);
-      const author = (authorMatch ? authorMatch[1] : '').replace(/^\/u\//, '').trim() || '[unknown]';
-
-      const linkMatch = entryXml.match(/<link[^>]*href="([^"]+)"/);
-      const permalinkFull = linkMatch ? this.decodeEntities(linkMatch[1]) : '';
-      const permalink = permalinkFull.replace(/^https?:\/\/[^/]+/, '');
-
-      const subMatch = permalinkFull.match(/\/r\/([^/]+)/);
-      const categoryMatch = entryXml.match(/<category[^>]*term="([^"]+)"/);
-      const subreddit = (subMatch?.[1] || categoryMatch?.[1] || fallbackSubreddit).trim();
-
-      const published = pick('published') || pick('updated');
-      const created_utc = published ? Math.floor(Date.parse(published) / 1000) : 0;
-
-      // The decoded content HTML contains the post body (for self-posts)
-      // followed by Reddit's footer with the "[link]" anchor. Take the LAST
-      // "[link]" anchor: the footer comes after the body, so an anchor a
-      // self-post author crafted inside their own text can't shadow it.
-      const contentHtml = this.decodeEntities(pick('content') || '');
-      const linkAnchors = [...contentHtml.matchAll(/<a href="([^"]+)">\s*\[link\]/g)];
-      const outboundMatch = linkAnchors.length > 0 ? linkAnchors[linkAnchors.length - 1] : null;
-      // Reddit double-escapes entities inside <content>, so the extracted href
-      // needs a second decode (?a=1&amp;b=2 -> ?a=1&b=2), same as selftext below.
-      const outboundUrl = outboundMatch ? this.decodeEntities(outboundMatch[1]) : '';
-      // Self-posts' [link] anchor points back at the post's OWN page, so
-      // compare paths instead of matching any '/comments/' substring — link
-      // posts that target other Reddit threads (r/bestof, crossposts) must
-      // keep their real outbound URL.
-      const asPath = (u: string): string =>
-        u.replace(/^https?:\/\/[^/]+/, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
-      const is_self =
-        !outboundUrl || (permalink !== '' && asPath(outboundUrl) === asPath(permalink));
-      const url = is_self ? `https://www.reddit.com${permalink}` : outboundUrl;
-
-      // Self-post body: strip the markdown div, cut at the "submitted by" footer.
-      let selftext: string | undefined;
-      if (is_self) {
-        const bodyMatch = contentHtml.match(/<div class="md">([\s\S]*?)<\/div>/);
-        if (bodyMatch) {
-          // Reddit double-escapes entities inside <content>, so decode again
-          // after stripping the inner HTML tags.
-          selftext = this.decodeEntities(
-            bodyMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
-          );
-        }
-      }
-
-      const post: RedditPost = {
-        id,
-        title,
-        author,
-        subreddit,
-        subreddit_name_prefixed: `r/${subreddit}`,
-        score: RSS_UNKNOWN_SCORE,
-        num_comments: RSS_UNKNOWN_SCORE,
-        ups: RSS_UNKNOWN_SCORE,
-        downs: 0,
-        created_utc,
-        url,
-        permalink,
-        is_self,
-        selftext,
-      };
-
-      children.push({ kind: 't3', data: post });
-    }
-
-    return {
-      kind: 'Listing',
-      data: {
-        children,
-        after: null,
-        before: null,
-        _source: 'rss',
-      },
-    };
-  }
-
-  /**
-   * Private: Fetch a Reddit RSS/Atom endpoint and return the raw XML text.
-   * Uses the same rate limiter and timeout as the JSON path.
-   */
-  private async getRSS(endpoint: string, retries: number = 2): Promise<string> {
-    this.assertLoggedOutAccessOpen();
-    if (!this.rateLimiter.canMakeRequest()) {
-      throw new Error(this.rateLimiter.getErrorMessage(this.auth.isAuthenticated()));
-    }
-
-    const headers = await this.auth.getHeaders();
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), this.timeout);
-
-    try {
-      const response = await fetch(`${this.baseUrl}${endpoint}`, {
-        headers,
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-      this.rateLimiter.recordRequest();
-
-      if (response.status === 429 || response.status === 503) {
-        const waitMs =
-          this.getRetryAfterDelay(response) ??
-          (response.status === 429 ? this.getRateLimitResetDelay(response) : null) ??
-          this.calculateBackoff(retries);
-        if (retries > 0 && waitMs <= this.MAX_AUTO_RETRY_WAIT_MS) {
-          await new Promise(resolve => setTimeout(resolve, waitMs));
-          return this.getRSS(endpoint, retries - 1);
-        }
-        throw this.retryWaitError(response.status, waitMs);
-      }
-
-      if (!response.ok) {
-        throw this.httpError(`RSS feed request failed (${response.status})`, response.status);
-      }
-
-      const contentType = (response.headers.get('content-type') || '').toLowerCase();
-      if (contentType.includes('text/html')) {
-        throw new Error('RSS endpoint returned HTML (likely blocked)');
-      }
-
-      return await response.text();
-    } catch (error: any) {
-      clearTimeout(timeoutId);
-      if (error.name === 'AbortError') {
-        throw new Error('RSS feed request timed out');
-      }
-      throw error;
-    }
   }
 
   /**
@@ -586,7 +252,7 @@ export class RedditAPI {
       depth?: number;
     } = {}
   ): Promise<[RedditListing<RedditPost>, RedditListing<RedditComment>]> {
-    this.assertLoggedOutAccessOpen();
+    this.assertCredentials();
     const { limit = 50, sort = 'best', depth = 3 } = options;
 
     // Extract subreddit and post ID from various formats
@@ -607,7 +273,6 @@ export class RedditAPI {
 
       // Handle short URLs (redd.it) where subreddit is empty - fall through to lookup
       if (!subreddit) {
-        this.assertAnonJsonAllowed();
         const infoData = await this.get<RedditListing<RedditPost>>(
           `/api/info.json?id=t3_${encodeURIComponent(id)}`
         );
@@ -621,7 +286,6 @@ export class RedditAPI {
       id = postId;
 
       // Fetch post info to get subreddit
-      this.assertAnonJsonAllowed();
       const infoData = await this.get<RedditListing<RedditPost>>(
         `/api/info.json?id=t3_${encodeURIComponent(id)}`
       );
@@ -639,7 +303,6 @@ export class RedditAPI {
     if (cached) {
       return cached;
     }
-    this.assertAnonJsonAllowed();
 
     const params = new URLSearchParams({
       limit: String(limit),
@@ -659,7 +322,7 @@ export class RedditAPI {
 
   /** Mobile share codes omit the post ID; Reddit supplies it in a redirect. */
   async resolveShareLink(url: string): Promise<string> {
-    this.assertLoggedOutAccessOpen();
+    this.assertCredentials();
     const match = matchShareLink(url);
     if (!match) {
       throw new Error('Not a Reddit share link');
@@ -672,7 +335,7 @@ export class RedditAPI {
       return cached;
     }
     if (!this.rateLimiter.canMakeRequest()) {
-      throw new Error(this.rateLimiter.getErrorMessage(this.auth.isAuthenticated()));
+      throw new Error(this.rateLimiter.getErrorMessage(true));
     }
     this.rateLimiter.recordRequest();
 
@@ -740,7 +403,7 @@ export class RedditAPI {
       includeNsfw?: boolean;
     } = {}
   ): Promise<RedditListing<RedditPost>> {
-    this.assertLoggedOutAccessOpen();
+    this.assertCredentials();
     const { 
       subreddit, 
       sort = 'relevance', 
@@ -757,7 +420,6 @@ export class RedditAPI {
     if (cached) {
       return cached;
     }
-    this.assertAnonJsonAllowed();
 
     const params = new URLSearchParams({
       q: query,
@@ -792,14 +454,13 @@ export class RedditAPI {
    * Get user information
    */
   async getUser(username: string): Promise<RedditUser> {
-    this.assertLoggedOutAccessOpen();
+    this.assertCredentials();
     const cacheKey = CacheManager.createKey('user', username);
     
     const cached = this.cache.get<RedditUser>(cacheKey);
     if (cached) {
       return cached;
     }
-    this.assertAnonJsonAllowed();
 
     const data = await this.get<{ data: RedditUser }>(
       `/user/${encodeURIComponent(username)}/about.json`
@@ -823,7 +484,7 @@ export class RedditAPI {
       limit?: number;
     } = {}
   ): Promise<RedditListing<RedditPost | RedditComment>> {
-    this.assertLoggedOutAccessOpen();
+    this.assertCredentials();
     const { sort = 'new', time = 'all', limit = 10 } = options;
     
     const cacheKey = CacheManager.createKey('user-posts', username, type, sort, time, limit);
@@ -853,7 +514,7 @@ export class RedditAPI {
    * Get subreddit information
    */
   async getSubreddit(name: string): Promise<RedditSubreddit> {
-    this.assertLoggedOutAccessOpen();
+    this.assertCredentials();
     const cacheKey = CacheManager.createKey('subreddit-info', name);
     
     const cached = this.cache.get<RedditSubreddit>(cacheKey);
@@ -875,7 +536,7 @@ export class RedditAPI {
    * Reddit's own subreddit search (GET /subreddits/search). Credentials only.
    */
   async searchSubreddits(query: string, limit: number = 10, includeNsfw: boolean = false): Promise<FetchedListing<RedditSubreddit>> {
-    this.assertCredentialed();
+    this.assertCredentials();
     const cacheKey = CacheManager.createKey('subreddit-search', query, limit, includeNsfw ? 'nsfw' : 'sfw');
     const cached = this.cache.get<FetchedListing<RedditSubreddit>>(cacheKey);
     if (cached) {
@@ -905,7 +566,7 @@ export class RedditAPI {
    * Names Reddit does not return are absent from the listing. Credentials only.
    */
   async getSubredditsByName(names: string[]): Promise<FetchedListing<RedditSubreddit>> {
-    this.assertCredentialed();
+    this.assertCredentials();
     if (names.length === 0 || names.length > 100) {
       throw new Error('Subreddit name lookup takes 1 to 100 names');
     }
@@ -928,7 +589,7 @@ export class RedditAPI {
    * Get trending subreddits
    */
   async getTrending(): Promise<string[]> {
-    this.assertLoggedOutAccessOpen();
+    this.assertCredentials();
     const cacheKey = CacheManager.createKey('trending');
     
     const cached = this.cache.get<string[]>(cacheKey);
@@ -1278,8 +939,7 @@ export class RedditAPI {
 
   /**
    * Private: Error carrying the HTTP status that caused it, so callers can
-   * distinguish failure classes (e.g. the anonymous 403 IP-block) without
-   * parsing message text.
+   * distinguish failure classes without parsing message text.
    */
   private retryWaitError(status: number, waitMs: number): Error {
     const reason = status === 429 ? 'Reddit rate limit' : 'Reddit is temporarily unavailable';
@@ -1337,8 +997,8 @@ export class RedditAPI {
 
   /**
    * Private: Delay until the rate-limit window resets, from Reddit's
-   * x-ratelimit-reset header (seconds until reset). The logged-out .rss
-   * endpoint sends this on 429s where Retry-After may be absent.
+   * x-ratelimit-reset header (seconds until reset), which Reddit can send
+   * on a 429 that carries no Retry-After.
    */
   private getRateLimitResetDelay(response: Response): number | null {
     const reset = response.headers.get('x-ratelimit-reset');
@@ -1397,26 +1057,20 @@ export class RedditAPI {
    * Private: Implementation of GET request with retry logic
    */
   private async getImpl<T>(endpoint: string, retries: number = 2): Promise<T> {
-    this.assertLoggedOutAccessOpen();
+    this.assertCredentials();
     // Check rate limit
     if (!this.rateLimiter.canMakeRequest()) {
-      const isAuth = this.auth.isAuthenticated();
-      throw new Error(this.rateLimiter.getErrorMessage(isAuth));
+      throw new Error(this.rateLimiter.getErrorMessage(true));
     }
 
-    // Get headers (includes auth if available)
     let headers = await this.auth.getHeaders();
-    
-    // Determine base URL
-    const isAuthenticated = this.auth.isAuthenticated();
-    const baseUrl = isAuthenticated ? this.oauthUrl : this.baseUrl;
-    
+
     // Create abort controller for timeout
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
     try {
-      const response = await fetch(`${baseUrl}${endpoint}`, {
+      const response = await fetch(`${this.oauthUrl}${endpoint}`, {
         headers,
         signal: controller.signal,
       });
@@ -1427,7 +1081,7 @@ export class RedditAPI {
       this.rateLimiter.recordRequest();
 
       // Handle auth token expiry
-      if (response.status === 401 && isAuthenticated && retries > 0) {
+      if (response.status === 401 && retries > 0) {
         // Token might be expired, try refreshing
         try {
           await this.auth.refreshAccessToken();
@@ -1461,12 +1115,6 @@ export class RedditAPI {
           throw this.httpError(`Not found - r/${subredditName} does not exist or is inaccessible`, 404);
         }
         if (response.status === 403) {
-          if (!isAuthenticated) {
-            // The IP-level block browse_subreddit detects for its own path.
-            // This tool has no RSS fallback, so the message asks for
-            // credentials; the caller cannot retry its way out.
-            throw this.anonBlockedError();
-          }
           // For 403, try to determine if it's a non-existent subreddit or private
           const subredditMatch = endpoint.match(/\/r\/([^\/]+)/);
           const subredditName = subredditMatch ? subredditMatch[1] : null;
