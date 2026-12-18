@@ -1,0 +1,345 @@
+import assert from 'node:assert/strict';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { RedditAPI } from '../dist/services/reddit-api.js';
+import {
+  extractPostImages,
+  extractCommentImages,
+  renditionsToTry,
+  isAllowedImageUrl,
+} from '../dist/services/post-images.js';
+import { RedditTools, getPostImagesSchema } from '../dist/tools/index.js';
+import { CacheManager } from '../dist/core/cache.js';
+import { createMCPServer } from '../dist/mcp-server.js';
+
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith('REDDIT_')) delete process.env[key];
+}
+const originalFetch = globalThis.fetch;
+
+// ── allowlist ────────────────────────────────────────────────────────────────
+assert.equal(isAllowedImageUrl('https://i.redd.it/a.png'), true);
+assert.equal(isAllowedImageUrl('https://preview.redd.it/a.png?width=640&s=x'), true);
+assert.equal(isAllowedImageUrl('https://external-preview.redd.it/a.jpg'), true);
+assert.equal(isAllowedImageUrl('http://i.redd.it/a.png'), false, 'https only');
+assert.equal(isAllowedImageUrl('https://i.redd.it.evil.com/a.png'), false, 'host must match exactly');
+assert.equal(isAllowedImageUrl('https://evil.com/i.redd.it/a.png'), false);
+assert.equal(isAllowedImageUrl('https://i.imgur.com/a.png'), false);
+assert.equal(isAllowedImageUrl('not a url'), false);
+
+// ── extraction ───────────────────────────────────────────────────────────────
+const preview = (id, w) => `https://preview.redd.it/${id}.png?width=${w}&s=sig${w}`;
+
+// single image post: the original plus Reddit's resized copies, largest first
+{
+  const { candidates, skipped } = extractPostImages({
+    url: 'https://i.redd.it/abc.png',
+    post_hint: 'image',
+    preview: { images: [{ source: { url: preview('abc', 3000).replace(/&/g, '&amp;'), width: 3000, height: 2000 }, resolutions: [
+      { url: preview('abc', 320), width: 320, height: 213 },
+      { url: preview('abc', 1080), width: 1080, height: 720 },
+    ] }] },
+  });
+  assert.equal(candidates.length, 1);
+  assert.equal(skipped.length, 0);
+  assert.deepEqual(candidates[0].renditions.map(r => r.width), [3000, 3000, 1080, 320]);
+  assert.ok(!candidates[0].renditions.some(r => r.url.includes('&amp;')), 'escaped ampersands are undone');
+}
+
+// gallery: follows gallery_data order, captions kept, animations and failed uploads skipped
+{
+  const meta = (id, e = 'Image', status = 'valid') => ({
+    status, e, s: { u: `https://preview.redd.it/${id}.jpg?x=1`, x: 2000, y: 1000 },
+    p: [{ u: `https://preview.redd.it/${id}.jpg?width=640`, x: 640, y: 320 }],
+  });
+  const { candidates, skipped } = extractPostImages({
+    is_gallery: true,
+    url: 'https://www.reddit.com/gallery/zzz',
+    gallery_data: { items: [{ media_id: 'b', caption: 'second' }, { media_id: 'a' }, { media_id: 'gif' }, { media_id: 'bad' }] },
+    media_metadata: { a: meta('a'), b: meta('b'), gif: meta('gif', 'AnimatedImage'), bad: meta('bad', 'Image', 'failed') },
+  });
+  assert.deepEqual(candidates.map(c => c.renditions[0].url.match(/\/(\w+)\.jpg/)[1]), ['b', 'a']);
+  assert.equal(candidates[0].caption, 'second');
+  assert.equal(candidates[0].origin, 'gallery');
+  assert.equal(skipped.length, 2);
+}
+
+// a link post to another host is skipped, unless Reddit keeps its own copy
+{
+  const external = extractPostImages({ url: 'https://i.imgur.com/x.png', post_hint: 'image' });
+  assert.equal(external.candidates.length, 0);
+  assert.match(external.skipped[0].reason, /i\.imgur\.com is not a Reddit image host/);
+  const mirrored = extractPostImages({
+    url: 'https://i.imgur.com/x.png', post_hint: 'image',
+    preview: { images: [{ source: { url: preview('m', 900), width: 900, height: 600 }, resolutions: [] }] },
+  });
+  assert.equal(mirrored.candidates.length, 1);
+  assert.equal(mirrored.candidates[0].renditions[0].url, preview('m', 900));
+}
+
+// non-image links and plain text posts yield nothing and no noise
+assert.deepEqual(extractPostImages({ url: 'https://example.com/article', is_self: false }), { candidates: [], skipped: [] });
+assert.deepEqual(extractPostImages({ url: 'https://www.reddit.com/r/x/comments/1/t/', is_self: true, selftext: 'no links' }), { candidates: [], skipped: [] });
+
+// self text: inline media_metadata images, bare links, and no double counting
+{
+  const { candidates } = extractPostImages({
+    is_self: true, url: 'https://www.reddit.com/r/x/comments/1/t/',
+    selftext: 'see https://preview.redd.it/in1.png?width=500&s=a, and https://i.redd.it/bare.png and https://i.imgur.com/no.png',
+    media_metadata: { in1: { status: 'valid', e: 'Image', s: { u: 'https://preview.redd.it/in1.png?width=900&s=b', x: 900, y: 500 } } },
+  });
+  assert.equal(candidates.length, 2, 'the linked preview of in1 is the same image as its metadata');
+  assert.deepEqual(candidates.map(c => c.origin), ['selftext', 'selftext']);
+}
+
+// crosspost of an image post: the image is on the parent
+{
+  const { candidates } = extractPostImages({
+    url: 'https://www.reddit.com/r/b/comments/2/t/',
+    crosspost_parent_list: [{ url: 'https://i.redd.it/parent.png', post_hint: 'image' }],
+  });
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].renditions[0].url, 'https://i.redd.it/parent.png');
+}
+
+// comments: found depth first with their author, text links included, foreign links ignored
+{
+  const comment = (id, extra, replies = '') => ({ kind: 't1', data: { id, author: 'u_' + id, body: '', replies, ...extra } });
+  const tree = { data: { children: [
+    comment('c1', { body: 'plain' }, { data: { children: [
+      comment('c2', { body: 'look https://preview.redd.it/cm.png?width=400&s=z https://giphy.com/x.gif' }),
+    ] } }),
+    comment('c3', { media_metadata: { m: { status: 'valid', e: 'Image', s: { u: 'https://preview.redd.it/m.png?width=700', x: 700, y: 300 } } } }),
+    { kind: 'more', data: {} },
+  ] } };
+  const { candidates } = extractCommentImages(tree);
+  assert.deepEqual(candidates.map(c => c.comment_id), ['c2', 'c3']);
+  assert.equal(candidates[0].comment_author, 'u_c2');
+  assert.deepEqual(extractCommentImages(undefined).candidates, []);
+  assert.deepEqual(extractCommentImages('').candidates, []);
+}
+
+// size choice: largest at or under the limit, then smaller, then (only if all are wider) the least wide
+{
+  const c = { origin: 'post', renditions: [320, 640, 1080, 3000, 0].map(width => ({ url: 'https://i.redd.it/' + width + '.png', width, height: 1 })) };
+  assert.deepEqual(renditionsToTry(c, 1600).map(r => r.width), [1080, 640, 320, 0, 3000]);
+  assert.deepEqual(renditionsToTry(c, 500).map(r => r.width), [320, 0, 640, 1080, 3000]);
+  const wide = { origin: 'post', renditions: [{ url: 'https://i.redd.it/w.png', width: 2000, height: 1 }, { url: 'https://i.redd.it/v.png', width: 3000, height: 1 }] };
+  assert.deepEqual(renditionsToTry(wide, 256).map(r => r.width), [2000, 3000]);
+}
+
+// ── fetchImage ───────────────────────────────────────────────────────────────
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(100, 1)]);
+const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(100, 2)]);
+const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.alloc(20)]);
+const GIF = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(20)]);
+
+let requests = [];
+function mockFetch(route) {
+  requests = [];
+  globalThis.fetch = async (url, init = {}) => {
+    requests.push({ url: String(url), init });
+    return route(String(url), init);
+  };
+}
+const body = (buf, status = 200, headers = {}) => new Response(buf, { status, headers });
+
+let recorded = 0;
+let allow = true;
+function makeApi() {
+  const cache = new CacheManager();
+  const api = new RedditAPI({
+    authManager: { isAuthenticated: () => true, getHeaders: async () => ({ Authorization: 'Bearer SECRET' }), getUserAgent: () => 'configured-agent/2.0 (by /u/tester)' },
+    rateLimiter: { canMakeRequest: () => allow, recordRequest() { recorded++; }, getErrorMessage: () => 'rate limit reached' },
+    cacheManager: cache,
+  });
+  return { api, cache };
+}
+const { api } = makeApi();
+
+mockFetch(() => body(PNG));
+const ok = await api.fetchImage('https://i.redd.it/a.png', 1000);
+assert.equal(ok.mimeType, 'image/png');
+assert.equal(ok.data.length, PNG.length);
+assert.equal(recorded, 1, 'each download is counted against the rate limit');
+assert.equal(requests[0].init.headers.Authorization, undefined, 'no Reddit credentials go to the image host');
+assert.equal(requests[0].init.headers['User-Agent'], 'configured-agent/2.0 (by /u/tester)', 'the configured User-Agent (REDDIT_USER_AGENT) is sent to the image host');
+assert.equal(requests[0].init.redirect, 'manual');
+
+for (const [buf, mime] of [[JPEG, 'image/jpeg'], [WEBP, 'image/webp'], [GIF, 'image/gif']]) {
+  mockFetch(() => body(buf, 200, { 'content-type': 'text/html' }));
+  assert.equal((await api.fetchImage('https://i.redd.it/a', 1000)).mimeType, mime, 'type comes from the bytes, not the header');
+}
+
+mockFetch(() => body('<html>blocked</html>', 200, { 'content-type': 'image/png' }));
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), /not a PNG, JPEG, GIF or WebP/);
+
+mockFetch(() => body(PNG));
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 50), /over the 50 byte limit/);
+mockFetch(() => body(PNG, 200, { 'content-length': '999999' }));
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), /999999 bytes, over the 1000/);
+
+mockFetch(() => body('nope', 404));
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), /HTTP 404/);
+
+mockFetch(() => { throw new Error('must not be called'); });
+await assert.rejects(api.fetchImage('https://i.imgur.com/a.png', 1000), /not a Reddit image host/);
+await assert.rejects(api.fetchImage('http://i.redd.it/a.png', 1000), /not a Reddit image host/);
+assert.equal(requests.length, 0, 'a refused host is never contacted');
+
+// redirects: followed inside the allowlist, refused outside it, bounded
+mockFetch(url => url.endsWith('/hop') ? body(PNG) : body('', 302, { location: 'https://preview.redd.it/hop' }));
+assert.equal((await api.fetchImage('https://i.redd.it/start', 1000)).mimeType, 'image/png');
+assert.equal(requests.length, 2);
+mockFetch(() => body('', 301, { location: 'https://evil.example/steal' }));
+await assert.rejects(api.fetchImage('https://i.redd.it/start', 1000), /redirected away from the Reddit image hosts/);
+assert.equal(requests.length, 1, 'the off-list redirect target is never requested');
+mockFetch(() => body('', 302, { location: 'https://i.redd.it/loop' }));
+await assert.rejects(api.fetchImage('https://i.redd.it/loop', 1000), /too many redirects/);
+
+allow = false;
+mockFetch(() => { throw new Error('must not be called'); });
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), /rate limit reached/);
+allow = true;
+
+// ── the tool: sizes, fallbacks, limits ───────────────────────────────────────
+function listingFor(post, comments = []) {
+  return [
+    { kind: 'Listing', data: { children: [{ kind: 't3', data: post }] } },
+    { kind: 'Listing', data: { children: comments } },
+  ];
+}
+function toolFor(post, comments, fetchRoute) {
+  const { api, cache } = makeApi();
+  api.getPost = async () => listingFor(post, comments);
+  const tools = new RedditTools(api);
+  mockFetch(fetchRoute);
+  return { tools, cache };
+}
+const baseGallery = (n, w = 800) => {
+  const ids = Array.from({ length: n }, (_, i) => 'g' + i);
+  return {
+    id: 'p1', title: 'T', subreddit: 'sub', permalink: '/r/sub/comments/p1/t/', is_gallery: true, over_18: false,
+    url: 'https://www.reddit.com/gallery/p1',
+    gallery_data: { items: ids.map(media_id => ({ media_id })) },
+    media_metadata: Object.fromEntries(ids.map(id => [id, { status: 'valid', e: 'Image',
+      s: { u: `https://preview.redd.it/${id}.png?big`, x: 3000, y: 2000 },
+      p: [{ u: `https://preview.redd.it/${id}.png?small`, x: 320, y: 213 }, { u: `https://preview.redd.it/${id}.png?mid`, x: w, y: 500 }] }])),
+  };
+};
+const args = extra => getPostImagesSchema.parse({ post_id: 'p1', subreddit: 'sub', ...extra });
+
+// picks the largest size at or under max_width
+{
+  const { tools, cache } = toolFor(baseGallery(2), [], () => body(PNG));
+  const out = await tools.getPostImages(args({}));
+  assert.equal(out.images.length, 2);
+  assert.deepEqual(out.summary.images.map(i => i.width), [800, 800]);
+  assert.ok(out.summary.images.every(i => i.mime_type === 'image/png' && i.bytes === PNG.length));
+  assert.equal(Buffer.from(out.images[0].data, 'base64').equals(PNG), true);
+  cache.destroy?.();
+}
+
+// max_images caps the count and says how many were left
+{
+  const { tools } = toolFor(baseGallery(6), [], () => body(PNG));
+  const out = await tools.getPostImages(args({ max_images: 2 }));
+  assert.equal(out.images.length, 2);
+  assert.equal(out.summary.not_fetched, 4);
+  assert.match(out.summary.note, /4 more image\(s\)/);
+  assert.equal(requests.length, 2, 'unrequested images are not downloaded');
+}
+
+// an oversized rendition falls back to a smaller one; failures are reported, not thrown
+{
+  const { tools } = toolFor(baseGallery(2), [], url => url.includes('g0.png?mid') ? body(Buffer.alloc(4 * 1024 * 1024, 1), 200) : url.includes('g1') ? body('', 404) : body(PNG));
+  const out = await tools.getPostImages(args({}));
+  assert.equal(out.images.length, 1, 'g0 fell back to its 320px copy; g1 failed at every size');
+  assert.equal(out.summary.images[0].width, 320);
+  assert.equal(out.summary.skipped.length, 1);
+  assert.match(out.summary.skipped[0].reason, /HTTP 404/);
+}
+
+// max_width is a preferred maximum: when every size under it fails, a wider one is returned, and each attempt is counted
+{
+  const before = recorded;
+  const { tools } = toolFor(baseGallery(1), [], url => url.includes('?small') ? body('', 404) : body(PNG));
+  const out = await tools.getPostImages(args({ max_width: 320 }));
+  assert.equal(out.images.length, 1);
+  assert.equal(out.summary.images[0].width, 800, 'the 320px copy failed, so the next size up was used');
+  assert.deepEqual(requests.map(r => r.url.split('?')[1]), ['small', 'mid'], 'narrowest too-wide size is tried before the original');
+  assert.equal(recorded - before, 2, 'both attempts count against the rate limit');
+}
+
+// comments only when asked
+{
+  const comment = { kind: 't1', data: { id: 'c1', author: 'someone', body: 'https://preview.redd.it/cc.png?width=300&s=q', replies: '' } };
+  const post = { id: 'p1', title: 'T', subreddit: 'sub', permalink: '/r/sub/comments/p1/t/', url: 'https://www.reddit.com/r/sub/comments/p1/t/', is_self: true, over_18: false, selftext: '' };
+  let { tools } = toolFor(post, [comment], () => body(PNG));
+  let out = await tools.getPostImages(args({}));
+  assert.equal(out.images.length, 0);
+  assert.match(out.summary.note, /Try include_comments/);
+  ({ tools } = toolFor(post, [comment], () => body(PNG)));
+  out = await tools.getPostImages(args({ include_comments: true }));
+  assert.equal(out.images.length, 1);
+  assert.equal(out.summary.images[0].found_in, 'comment');
+  assert.equal(out.summary.images[0].comment_id, 'c1');
+}
+
+// a link to another host says so
+{
+  const post = { id: 'p1', title: 'T', subreddit: 'sub', permalink: '/r/sub/comments/p1/t/', url: 'https://imgur.com/gallery/abc', is_self: false, over_18: false };
+  const { tools } = toolFor(post, [], () => { throw new Error('must not be called'); });
+  const out = await tools.getPostImages(args({}));
+  assert.match(out.summary.note, /links to imgur\.com, which is not a Reddit image host/);
+}
+
+// input checks
+assert.throws(() => getPostImagesSchema.parse({ post_id: 'p1', max_images: 11 }));
+assert.throws(() => getPostImagesSchema.parse({ post_id: 'p1', max_width: 100 }));
+await assert.rejects(new RedditTools(makeApi().api).getPostImages(getPostImagesSchema.parse({})), /Provide either url OR post_id/);
+
+// the whole result stays under Claude Desktop's 4 MiB tool-result limit: at most 2.75 MiB of images per call
+{
+  const big = Buffer.concat([PNG, Buffer.alloc(Math.round(1.2 * 1024 * 1024) - PNG.length, 1)]);
+  const { tools } = toolFor(baseGallery(4), [], () => body(big));
+  const out = await tools.getPostImages(args({ max_images: 10 }));
+  assert.equal(out.summary.images_returned, 2, 'two 1.2 MiB images fit, a third would pass 2.75 MiB');
+  assert.equal(out.summary.skipped.length, 2);
+  const encoded = out.images.reduce((n, i) => n + i.data.length, 0);
+  assert.ok(encoded + JSON.stringify(out.summary).length < 4 * 1024 * 1024, 'base64 images plus manifest fit in 4 MiB');
+}
+
+// The NSFW lock (REDDIT_BUDDY_NSFW=never) is tested with the other tools' lock cases in nsfw-unit.mjs.
+
+// ── over MCP: image blocks the client can see ────────────────────────────────
+{
+  globalThis.fetch = async () => { throw new Error('network is not allowed in this test'); };
+  const { server, tools, cacheManager } = await createMCPServer();
+  tools.api.getPost = async () => listingFor(baseGallery(2));
+  mockFetch(() => body(JPEG));
+  const client = new Client({ name: 'post-images-unit', version: '1.0.0' });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  try {
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    const listed = (await client.listTools()).tools.find(t => t.name === 'get_post_images');
+    assert.ok(listed, 'the tool is listed');
+    assert.equal(listed.annotations.readOnlyHint, true);
+    assert.equal(listed.inputSchema.additionalProperties, false);
+    const result = await client.callTool({ name: 'get_post_images', arguments: { post_id: 'p1', subreddit: 'sub' } });
+    assert.notEqual(result.isError, true);
+    assert.deepEqual(result.content.map(b => b.type), ['text', 'image', 'image']);
+    assert.equal(result.content[1].mimeType, 'image/jpeg');
+    assert.equal(Buffer.from(result.content[1].data, 'base64').equals(JPEG), true);
+    assert.equal(JSON.parse(result.content[0].text).images_returned, 2);
+    const bad = await client.callTool({ name: 'get_post_images', arguments: { post_id: 'p1', max_images: 99 } });
+    assert.equal(bad.isError, true);
+  } finally {
+    await client.close();
+    cacheManager.destroy?.();
+  }
+}
+
+globalThis.fetch = originalFetch;
+console.log('POST-IMAGES: pass');
+process.exit(0);
