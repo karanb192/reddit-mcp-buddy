@@ -12,6 +12,7 @@ import {
 import { AuthManager } from '../core/auth.js';
 import { RateLimiter } from '../core/rate-limiter.js';
 import { CacheManager } from '../core/cache.js';
+import { isAllowedImageUrl } from './post-images.js';
 import {
   WriteError,
   WriteErrorTriple,
@@ -383,6 +384,82 @@ export class RedditAPI {
         throw new Error('Reddit share link request timed out. Try again or pass the full post URL.');
       }
       throw error;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  /**
+   * Download one image from a Reddit image host. Only i.redd.it, preview.redd.it and
+   * external-preview.redd.it are fetched, including after redirects. No Reddit
+   * credentials are sent to the image host. Each request, redirects included, counts against the rate limit.
+   * Throws ImageFetchError when the body is over maxBytes or a rate limit refuses the request,
+   * and an Error when the body is not a PNG, JPEG, GIF or WebP.
+   */
+  async fetchImage(url: string, maxBytes: number): Promise<{ data: Buffer; mimeType: string }> {
+    this.assertCredentials();
+    if (!isAllowedImageUrl(url)) {
+      throw new Error('not a Reddit image host');
+    }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), this.timeout);
+    try {
+      let current = url;
+      let response: Response | undefined;
+      for (let hops = 0; hops <= 3; hops++) {
+        if (!this.rateLimiter.canMakeRequest()) {
+          throw new ImageFetchError(this.rateLimiter.getErrorMessage(this.auth.isAuthenticated()), 'rate_limited');
+        }
+        this.rateLimiter.recordRequest();
+        response = await fetch(current, {
+          headers: { 'User-Agent': this.auth.getUserAgent(), 'Accept': 'image/*' },
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+        if (response.status >= 300 && response.status < 400) {
+          await discard(response.body);
+          const location = response.headers.get('location');
+          if (!location) throw new Error(`redirect without a location (HTTP ${response.status})`);
+          const next = new URL(location, current).toString();
+          if (!isAllowedImageUrl(next)) throw new Error('redirected away from the Reddit image hosts');
+          current = next;
+          continue;
+        }
+        break;
+      }
+      if (!response || (response.status >= 300 && response.status < 400)) throw new Error('too many redirects');
+      if (!response.ok) {
+        await discard(response.body);
+        if (response.status === 429) {
+          const delay = this.getRetryAfterDelay(response);
+          throw new ImageFetchError(`The image host is rate limiting (HTTP 429).${delay === null ? '' : ` Retry after ${Math.ceil(delay / 1000)} seconds.`}`, 'rate_limited');
+        }
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const declared = Number(response.headers.get('content-length'));
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        await discard(response.body);
+        throw new ImageFetchError(`image is ${declared} bytes, over the ${maxBytes} byte limit`, 'too_large', declared);
+      }
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('empty response');
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await discard(reader);
+          throw new ImageFetchError(`image is over the ${maxBytes} byte limit`, 'too_large');
+        }
+        chunks.push(value);
+      }
+      const data = Buffer.concat(chunks);
+      const mimeType = sniffImageType(data);
+      if (!mimeType) throw new Error('not a PNG, JPEG, GIF or WebP image');
+      return { data, mimeType };
     } finally {
       clearTimeout(timeoutId);
     }
@@ -1216,4 +1293,30 @@ export class RedditAPI {
       throw error;
     }
   }
+}
+
+/**
+ * A failed image download whose cause decides what a caller does next: another size can fix
+ * too_large, nothing in the same call fixes rate_limited (this server's limiter, or HTTP 429
+ * from the image host). `bytes` is the image's size when the host declared one.
+ */
+export class ImageFetchError extends Error {
+  constructor(message: string, readonly reason: 'too_large' | 'rate_limited', readonly bytes?: number) {
+    super(message);
+    this.name = 'ImageFetchError';
+  }
+}
+
+/** Drop a response nobody will read. A failure to drop it must not replace the reason it was dropped. */
+async function discard(stream: { cancel(): Promise<void> } | null | undefined): Promise<void> {
+  try { await stream?.cancel(); } catch { /* the caller's own error is the one that matters */ }
+}
+
+/** Identify an image by its first bytes, so an HTML error page is never returned as an image. */
+function sniffImageType(b: Buffer): string | null {
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b.length >= 6 && b.toString('latin1', 0, 4) === 'GIF8') return 'image/gif';
+  if (b.length >= 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
 }

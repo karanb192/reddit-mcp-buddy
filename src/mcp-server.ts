@@ -26,6 +26,7 @@ import {
   browseSubredditSchema,
   searchRedditSchema,
   getPostDetailsSchema,
+  getPostImagesSchema,
   userAnalysisSchema,
   redditExplainSchema,
   findSubredditsSchema,
@@ -139,6 +140,13 @@ function createValidatedResponse(text: string, isError: boolean = false): ToolRe
     }
     throw error;
   }
+}
+
+/**
+ * Create a validated MCP response from text and image content blocks
+ */
+function createValidatedContentResponse(content: ToolResultResponse['content']): ToolResultResponse {
+  return ToolResultResponseSchema.parse({ content });
 }
 
 /**
@@ -387,6 +395,12 @@ POSTING (write tools enabled, acting as u/${services.actingUser}):
       annotations: { readOnlyHint: true }
     },
     {
+      name: 'get_post_images',
+      description: 'Look at the images of a Reddit post: returns them as real images you can see (PNG, JPEG, GIF or WebP), plus a text list saying where each came from. Use it when get_post_details shows an image post (is_text_post false with an i.redd.it url) or a gallery, or when the answer is in a screenshot or table. Handles single images, galleries and inline images; set include_comments to also get images posted in comments. Only Reddit-hosted images (i.redd.it, preview.redd.it, external-preview.redd.it) are fetched. Each download attempt counts against the rate limit, including a retry at another size after a failed download, and a call makes at most max_images + 8 attempts. Requires EITHER url OR post_id; give subreddit with post_id to save a call.',
+      inputSchema: zodSchemaToMCPInputSchema(getPostImagesSchema, 'get_post_images'),
+      annotations: { readOnlyHint: true }
+    },
+    {
       name: 'user_analysis',
       description: 'Analyze a Reddit user\'s posting history, karma, and activity patterns. Returns posts, comments, and statistics.',
       inputSchema: zodSchemaToMCPInputSchema(userAnalysisSchema, 'user_analysis'),
@@ -407,7 +421,7 @@ POSTING (write tools enabled, acting as u/${services.actingUser}):
   ];
 
   // Write tools (v1.2.0): registered ONLY on the stdio path with write access
-  // proven at startup. Read-only installs see exactly the 6 tools above.
+  // proven at startup. Read-only installs see only the tools above.
   // Descriptions stay tight: the 3 definitions together are held under a
   // 4000-char byte budget by a unit test (plan section 8).
   if (writeEnabled) {
@@ -496,6 +510,13 @@ POSTING (write tools enabled, acting as u/${services.actingUser}):
             getPostDetailsSchema.parse(args)
           );
           break;
+        case 'get_post_images': {
+          const { summary, images } = await tools.getPostImages(getPostImagesSchema.parse(args));
+          return createValidatedContentResponse([
+            { type: 'text' as const, text: JSON.stringify(summary, null, 2) },
+            ...images.map(i => ({ type: 'image' as const, data: i.data, mimeType: i.mimeType })),
+          ]);
+        }
         case 'user_analysis':
           result = await tools.userAnalysis(
             userAnalysisSchema.parse(args)

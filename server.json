@@ -58,6 +58,10 @@
       "description": "Get a Reddit post and its first comments with their replies. Supports comment sorting, depth control, and link extraction."
     },
     {
+      "name": "get_post_images",
+      "description": "Look at the images of a Reddit post as real images the model can see: single images, galleries and inline images, optionally images posted in comments. Only Reddit-hosted images are fetched; sizes and counts are capped."
+    },
+    {
       "name": "user_analysis",
       "description": "Analyze a Reddit user's profile including karma, posting history, active subreddits, and activity patterns over different time ranges."
     },

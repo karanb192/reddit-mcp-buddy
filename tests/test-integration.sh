@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Integration tests for reddit-mcp-buddy
-# Tests HTTP server, live Reddit API (all 6 read tools), edge cases, and stdio transport.
+# Tests HTTP server, live Reddit API (all 7 read tools), edge cases, and stdio transport.
 #
 # WARNING: Hits live Reddit API when credentials are set. Without them no request reaches
 # Reddit, and each live check expects the message that says credentials are needed.
@@ -384,8 +384,8 @@ log_subsection "3d. MCP Protocol: tools/list"
 
 TOOLS_LIST=$(send_mcp_request "tools/list" "{}")
 
-# Check all 6 tools present
-for TOOL_NAME in browse_subreddit search_reddit get_post_details user_analysis find_subreddits reddit_explain; do
+# Check all 7 tools present
+for TOOL_NAME in browse_subreddit search_reddit get_post_details get_post_images user_analysis find_subreddits reddit_explain; do
   assert_contains "tools/list contains $TOOL_NAME" "$TOOLS_LIST" "$TOOL_NAME"
 done
 
@@ -398,7 +398,7 @@ READONLY_COUNT=$(echo "$TOOLS_LIST" | node -e "
     console.log(count);
   });
 " 2>/dev/null)
-assert "All 6 tools have annotations.readOnlyHint=true" "[ '$READONLY_COUNT' = '6' ]"
+assert "All 7 tools have annotations.readOnlyHint=true" "[ '$READONLY_COUNT' = '7' ]"
 
 # Check schemas have proper structure (NEW zodSchemaToMCPInputSchema)
 SCHEMA_CHECK=$(echo "$TOOLS_LIST" | node -e "
@@ -779,6 +779,9 @@ assert_contains "search_reddit: missing query → error" "$ERR_NO_QUERY" "_error
 ERR_NO_USER=$(call_tool "user_analysis" '{}')
 assert_contains "user_analysis: missing username → error" "$ERR_NO_USER" "_error\|Error\|error\|Required"
 
+ERR_NO_IMAGES_TARGET=$(call_tool "get_post_images" '{}')
+assert_contains "get_post_images: no url or post_id → error" "$ERR_NO_IMAGES_TARGET" "_error\|Error\|error\|Required"
+
 ERR_NO_FIND_QUERY=$(call_tool "find_subreddits" '{}')
 assert_contains "find_subreddits: missing query → error" "$ERR_NO_FIND_QUERY" "_error\|Error\|error\|Required"
 
@@ -935,7 +938,8 @@ STDIO_RESULT=$(echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"pr
 
 assert_contains "Stdio: responds to initialize" "$STDIO_RESULT" '"serverInfo"'
 assert_contains "Stdio: returns tool list" "$STDIO_RESULT" '"browse_subreddit"'
-assert_contains "Stdio: returns all 6 tools" "$STDIO_RESULT" '"reddit_explain"'
+assert_contains "Stdio: returns reddit_explain" "$STDIO_RESULT" '"reddit_explain"'
+assert_contains "Stdio: lists get_post_images" "$STDIO_RESULT" '"get_post_images"'
 assert_contains "Stdio: lists find_subreddits" "$STDIO_RESULT" '"find_subreddits"'
 
 # ═══════════════════════════════════════════════════════════════════════════════

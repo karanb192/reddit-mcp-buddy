@@ -60,6 +60,7 @@ try {
     getSubredditsByName: () => api.getSubredditsByName(['programming']),
     getTrending: () => api.getTrending(),
     getPostInfoFresh: () => api.getPostInfoFresh('abc123'),
+    fetchImage: () => api.fetchImage('https://i.redd.it/abc.png', 1000),
     get: () => api.get('/r/programming/about.json'),
   };
   for (const [name, read] of Object.entries(reads)) {
@@ -116,6 +117,13 @@ try {
   const explained = await tools.redditExplain({ term: 'karma' });
   assert.ok(explained.definition);
   await assert.rejects(tools.browseSubreddit({ subreddit: 'programming', sort: 'hot', limit: 5, include_nsfw: false, include_subreddit_info: true }), needsCredentials);
+  // get_post_images with the post already in hand: missing credentials are the answer, not a list of skipped images.
+  const inHand = client().api;
+  inHand.getPost = async () => [
+    { kind: 'Listing', data: { children: [{ kind: 't3', data: { id: 'p1', title: 'T', subreddit: 'sub', permalink: '/r/sub/comments/p1/t/', url: 'https://i.redd.it/a.png', post_hint: 'image', over_18: false } }] } },
+    emptyListing,
+  ];
+  await assert.rejects(new RedditTools(inHand).getPostImages({ post_id: 'p1', include_comments: false, max_images: 4, max_width: 1600 }), needsCredentials);
 
   // Through the MCP handler, as a client sees it, with the startup message on stderr.
   fetchCalls = 0;
@@ -137,6 +145,8 @@ try {
     ['search_reddit', { query: 'test', subreddits: ['programming'] }],
     ['search_reddit', { query: 'test', subreddits: ['programming', 'javascript'] }],
     ['get_post_details', { post_id: 'abc123' }],
+    ['get_post_images', { post_id: 'abc123' }],
+    ['get_post_images', { post_id: 'abc123', subreddit: 'programming', include_comments: true }],
     ['user_analysis', { username: 'spez' }],
     ['find_subreddits', { query: 'test', candidates: ['programming'] }],
   ]) {
