@@ -41,7 +41,7 @@ import {
 
 // Server metadata
 export const SERVER_NAME = 'reddit-mcp-buddy';
-export const SERVER_VERSION = '1.4.2';
+export const SERVER_VERSION = '1.5.0';
 
 export const MAX_TOOL_INPUT_ELEMENTS = 1000;
 
