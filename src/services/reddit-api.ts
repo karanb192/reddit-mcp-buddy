@@ -393,9 +393,10 @@ export class RedditAPI {
    * Download one image from a Reddit image host. Only i.redd.it, preview.redd.it and
    * external-preview.redd.it are fetched, including after redirects. No Reddit
    * credentials are sent to the image host. Each download counts against the rate limit.
-   * Throws when the body is over maxBytes or is not a PNG, JPEG, GIF or WebP.
+   * Throws ImageTooLargeError when the body is over maxBytes, and an Error when it is not a PNG, JPEG, GIF or WebP.
    */
   async fetchImage(url: string, maxBytes: number): Promise<{ data: Buffer; mimeType: string }> {
+    this.assertCredentials();
     if (!isAllowedImageUrl(url)) {
       throw new Error('not a Reddit image host');
     }
@@ -431,7 +432,7 @@ export class RedditAPI {
       const declared = Number(response.headers.get('content-length'));
       if (Number.isFinite(declared) && declared > maxBytes) {
         await response.body?.cancel();
-        throw new Error(`image is ${declared} bytes, over the ${maxBytes} byte limit`);
+        throw new ImageTooLargeError(`image is ${declared} bytes, over the ${maxBytes} byte limit`, declared);
       }
       const chunks: Uint8Array[] = [];
       let total = 0;
@@ -443,7 +444,7 @@ export class RedditAPI {
         total += value.byteLength;
         if (total > maxBytes) {
           await reader.cancel();
-          throw new Error(`image is over the ${maxBytes} byte limit`);
+          throw new ImageTooLargeError(`image is over the ${maxBytes} byte limit`);
         }
         chunks.push(value);
       }
@@ -1283,6 +1284,14 @@ export class RedditAPI {
       // Pass through the original error if we don't have a specific handler
       throw error;
     }
+  }
+}
+
+/** An image over the byte limit it was fetched with. `bytes` is its size when the host declared one. */
+export class ImageTooLargeError extends Error {
+  constructor(message: string, readonly bytes?: number) {
+    super(message);
+    this.name = 'ImageTooLargeError';
   }
 }
 

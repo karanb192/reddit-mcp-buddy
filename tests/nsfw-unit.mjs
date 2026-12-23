@@ -35,7 +35,7 @@ function client(mode) {
   const cache = new CacheManager();
   caches.push(cache);
   const api = new RedditAPI({
-    authManager: { isAuthenticated: () => true, getHeaders: async () => ({}) },
+    authManager: { isAuthenticated: () => true, getHeaders: async () => ({}), getUserAgent: () => 'test' },
     rateLimiter: { canMakeRequest: () => true, recordRequest() {}, getErrorMessage: () => 'rate limited' },
     cacheManager: cache,
   });
@@ -73,6 +73,10 @@ function mockReddit(routes = {}) {
     requests.push(u);
     const p = u.pathname;
     let answer;
+    if (u.hostname.endsWith('.redd.it')) {
+      if (!routes.image) throw new Error(`unexpected image request ${u}`);
+      return new Response(routes.image);
+    }
     if (p === '/api/v1/access_token') {
       answer = { access_token: 'test-token', token_type: 'bearer', expires_in: 3600, scope: '*' };
     } else if (/\/search\.json$/.test(p) && !p.startsWith('/subreddits/')) {
@@ -375,6 +379,54 @@ try {
   mockReddit({ post: gallery('p3', undefined) });
   await assert.rejects(client('never').tools.getPostImages(images({ post_id: 'p3' })),
     /^Error: Reddit did not say whether this post is NSFW\. This server is set to never return NSFW content \(REDDIT_BUDDY_NSFW\)\.$/);
+
+  // An image that is only linked in text can belong to any post, so no mark covers it: never leaves it
+  // out and says so, while the post's own images still come back. The other modes fetch it.
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32, 1)]);
+  const imageHosts = () => requests.filter(u => u.hostname.endsWith('.redd.it')).map(u => u.pathname);
+  const linking = gallery('p1', false);
+  linking.data.selftext = 'see https://i.redd.it/elsewhere.png';
+  const linkingComments = [{ kind: 't1', data: { id: 'c1', author: 'someone', body: 'and https://preview.redd.it/other.png?width=320&s=x', replies: '' } }];
+  mockReddit({ post: linking, postComments: linkingComments, image: PNG });
+  out = await client('never').tools.getPostImages(images({ include_comments: true }));
+  assert.deepEqual(imageHosts(), ['/m1.png'], 'on never only the post\'s own image is fetched');
+  assert.equal(out.summary.images_returned, 1);
+  assert.deepEqual(out.summary.skipped.map(s => s.url), ['https://i.redd.it/elsewhere.png', 'https://preview.redd.it/other.png?width=320&s=x']);
+  assert.ok(out.summary.skipped.every(s => /no NSFW mark covers it\. This server is set to never return NSFW content/.test(s.reason)));
+  for (const mode of [undefined, 'ask', 'always']) {
+    mockReddit({ post: linking, postComments: linkingComments, image: PNG });
+    out = await client(mode).tools.getPostImages(images({ include_comments: true }));
+    assert.deepEqual(imageHosts(), ['/m1.png', '/elsewhere.png', '/other.png'], String(mode));
+    assert.equal(out.summary.skipped, undefined, String(mode));
+  }
+
+  // A crosspost shows the shared post's images, so on never that post's mark has to pass too,
+  // whichever of the two objects carries the image fields.
+  const crosspost = (parentMark, own = {}) => t3('p1', false, {
+    is_self: false, url: 'https://i.redd.it/shared.png', selftext: '', ...own,
+    crosspost_parent_list: [{ id: 'orig', permalink: '/r/other/comments/orig/t/', url: 'https://i.redd.it/shared.png', post_hint: 'image', over_18: parentMark }],
+  });
+  const ownPreview = { post_hint: 'image', preview: { images: [{ source: { url: 'https://preview.redd.it/shared.png?width=640&s=x', width: 640, height: 400 }, resolutions: [] }] } };
+  for (const [parentMark, own, said] of [
+    [true, {}, /^The post this crosspost shares is marked NSFW\. This server is set to never/],
+    [true, ownPreview, /^The post this crosspost shares is marked NSFW\. This server is set to never/],
+    [undefined, ownPreview, /^Reddit did not say whether the post this crosspost shares is NSFW\. This server is set to never/],
+  ]) {
+    mockReddit({ post: crosspost(parentMark, own), image: PNG });
+    out = await client('never').tools.getPostImages(images({}));
+    assert.deepEqual(imageHosts(), [], 'no image of a locked shared post is fetched');
+    assert.equal(out.summary.images_returned, 0);
+    assert.deepEqual(out.summary.skipped.map(s => s.url), ['https://reddit.com/r/other/comments/orig/t/']);
+    assert.match(out.summary.skipped[0].reason, said);
+  }
+  for (const own of [{}, ownPreview]) {
+    mockReddit({ post: crosspost(false, own), image: PNG });
+    out = await client('never').tools.getPostImages(images({}));
+    assert.equal(out.summary.images_returned, 1, 'a shared post marked not NSFW passes the lock');
+    mockReddit({ post: crosspost(true, own), image: PNG });
+    out = await client('ask').tools.getPostImages(images({}));
+    assert.equal(out.summary.images_returned, 1, 'ask does not filter a post the caller named');
+  }
 
   // user_analysis: untouched by default; on a server set to never, NSFW items are dropped and counted.
   const analysis = userAnalysisSchema.parse({ username: 'someone', time_range: 'all' });

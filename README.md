@@ -164,7 +164,7 @@ Let the assistant look at a post's images, not just their links. Returns the ima
 - max_images: 1-10, default 4
 - max_width: 256-4096, default 1600. A preferred maximum, not a hard cap: the largest size Reddit offers at or under it is tried first, then smaller ones, and a wider size is returned only when none of those downloads
 - Only i.redd.it, preview.redd.it and external-preview.redd.it are fetched, and redirects to other hosts are refused
-- Each image is capped at 3 MB (a smaller size is tried when one is over) and a call at 2.75 MB in total (about 3.7 MB once base64-encoded, under Claude Desktop's 4 MB limit on a tool result). Images past that budget are fetched at a smaller size when Reddit has one
+- A call returns at most 2.75 MB of images (about 3.7 MB once base64-encoded, under Claude Desktop's 4 MB limit on a tool result). An image that does not fit in what is left is tried at smaller sizes, never a larger one. The images after it are tried once each, at the size that fit or smaller, and the first that does not fit ends the call: the rest are listed as not fetched. Call again with a smaller `max_width` to fit more
 - Each download attempt counts as one request against the rate limit, so an image retried at another size counts more than once
 ```
 
@@ -209,7 +209,7 @@ NSFW posts and subreddits are left out by default. When you ask for them, the as
 | Value | What it does |
 |-------|--------------|
 | `ask` (default) | Hidden unless a call sets `include_nsfw: true` |
-| `never` | Always hidden, whatever the assistant sends. `include_nsfw` has no effect, `get_post_details` refuses a post marked NSFW, and `user_analysis` leaves NSFW posts and comments out |
+| `never` | Always hidden, whatever the assistant sends. `include_nsfw` has no effect, `get_post_details` and `get_post_images` refuse a post marked NSFW, and `user_analysis` leaves NSFW posts and comments out |
 | `always` | Included unless a call sets `include_nsfw: false` |
 
 ```json
@@ -220,11 +220,12 @@ NSFW posts and subreddits are left out by default. When you ask for them, the as
 }
 ```
 
-- In `ask` and `always`, `get_post_details` and `user_analysis` are not filtered: you named the post or the user.
+- In `ask` and `always`, `get_post_details`, `get_post_images` and `user_analysis` are not filtered: you named the post or the user.
 - Any other value is treated as `never` and logged at startup, so a typo cannot open what you meant to lock.
 - The server goes by Reddit's own NSFW mark on each post and subreddit, and on the comments in a user's history. It does not inspect content, so something Reddit has marked as not NSFW is shown.
 - Reddit puts no NSFW mark on the comments under a post, so the post's mark decides for them: `get_post_details` returns the comments of a post that is not marked NSFW as they are, on `never` too.
 - On `never`, anything Reddit has not marked either way is left out as well, and `browse_subreddit` leaves out the subreddit info of an NSFW subreddit.
+- On `never`, `get_post_images` also leaves out an image that is only linked in a post's or comment's text, because it can belong to another post, and the images of a crosspost unless the post it shares is marked as not NSFW. Both are listed under `skipped`.
 - Claude Desktop extension users: use the **NSFW content** field in the extension settings. It maps to the same variable.
 
 ## Authentication

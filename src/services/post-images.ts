@@ -21,6 +21,8 @@ export interface ImageCandidate {
   comment_id?: string;
   comment_author?: string;
   caption?: string;
+  /** Found only as a link typed into text. It may be another post's image, so no NSFW mark covers it. */
+  linked?: true;
   /** Largest first */
   renditions: ImageRendition[];
 }
@@ -136,7 +138,7 @@ function fromTextLinks(
     const url = unescapeUrl(m[0]).replace(/[.,;]+$/, '');
     if (isAllowedImageUrl(url)) urls.add(url);
   }
-  return [...urls].map(url => ({ origin, ...extra, renditions: [{ url, width: 0, height: 0 }] }));
+  return [...urls].map(url => ({ origin, ...extra, linked: true as const, renditions: [{ url, width: 0, height: 0 }] }));
 }
 
 /** Every image URL already covered by a candidate, ignoring the query string (it only carries signing and size). */

@@ -421,7 +421,7 @@ POSTING (write tools enabled, acting as u/${services.actingUser}):
   ];
 
   // Write tools (v1.2.0): registered ONLY on the stdio path with write access
-  // proven at startup. Read-only installs see exactly the 6 tools above.
+  // proven at startup. Read-only installs see only the tools above.
   // Descriptions stay tight: the 3 definitions together are held under a
   // 4000-char byte budget by a unit test (plan section 8).
   if (writeEnabled) {

@@ -3,7 +3,7 @@
  */
 
 import { z } from 'zod';
-import { RedditAPI, LoggedOutAccessEndedError, matchShareLink, parsePostPath, parseRedditUrl } from '../services/reddit-api.js';
+import { RedditAPI, LoggedOutAccessEndedError, ImageTooLargeError, matchShareLink, parsePostPath, parseRedditUrl } from '../services/reddit-api.js';
 import { extractPostImages, extractCommentImages, renditionsToTry, ImageCandidate, SkippedImage } from '../services/post-images.js';
 import { ContentProcessor } from '../services/content-processor.js';
 import { RedditListing, RedditPost } from '../types/reddit.types.js';
@@ -721,7 +721,6 @@ export class RedditTools {
    * Returns a manifest plus the images as base64; the MCP layer turns that into image blocks.
    */
   async getPostImages(params: z.infer<typeof getPostImagesSchema>) {
-    const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
     // 2.75 MiB raw is about 3.7 MiB as base64. Claude Desktop refuses a tool result over 4 MiB (counted
     // base64-encoded), and the MCP SDK's stdio client closes the connection on a message over 10 MiB.
     const MAX_TOTAL_BYTES = 2.75 * 1024 * 1024;
@@ -751,26 +750,52 @@ export class RedditTools {
       throw new Error(`${post.over_18 ? 'This post is marked NSFW.' : 'Reddit did not say whether this post is NSFW.'} ${NSFW_NEVER_MESSAGE}`);
     }
 
-    const fromPost = extractPostImages(post);
+    const skipped: SkippedImage[] = [];
+    // A crosspost shows another post's images, so that post's mark has to pass the lock too.
+    const shared: any = post.crosspost_parent_list?.[0];
+    let fromPost = extractPostImages(post);
+    if (shared && lockedOut(this.nsfwMode, shared.over_18)) {
+      skipped.push({
+        url: typeof shared.permalink === 'string' ? `https://reddit.com${shared.permalink}` : '',
+        reason: `${shared.over_18 ? 'The post this crosspost shares is marked NSFW.' : 'Reddit did not say whether the post this crosspost shares is NSFW.'} ${NSFW_NEVER_MESSAGE}`,
+      });
+      fromPost = { candidates: [], skipped: [] };
+    }
     const fromComments = params.include_comments ? extractCommentImages(commentsListing as any) : { candidates: [], skipped: [] };
-    const all: ImageCandidate[] = [...fromPost.candidates, ...fromComments.candidates];
-    const skipped: SkippedImage[] = [...fromPost.skipped, ...fromComments.skipped];
+    skipped.push(...fromPost.skipped, ...fromComments.skipped);
+
+    const all: ImageCandidate[] = [];
+    for (const candidate of [...fromPost.candidates, ...fromComments.candidates]) {
+      // A linked image can belong to any post, so Reddit's mark on this one says nothing about it.
+      if (candidate.linked && lockedOut(this.nsfwMode, undefined)) {
+        skipped.push({ url: candidate.renditions[0]?.url ?? '', reason: `Linked in the text, so no NSFW mark covers it. ${NSFW_NEVER_MESSAGE}` });
+      } else {
+        all.push(candidate);
+      }
+    }
 
     const images: Array<{ data: string; mimeType: string }> = [];
     const returned: Array<Record<string, unknown>> = [];
     let totalBytes = 0;
     let found = 0;
     let processed = 0;
+    // Set once the call's total has refused a size: the widest size later images are tried at.
+    let squeezedTo: number | undefined;
+    let totalReached = false;
 
     for (const candidate of all) {
-      if (found >= params.max_images) break;
+      if (found >= params.max_images || totalReached) break;
       processed++;
-      let lastError = 'no usable size';
+      let lastError = squeezedTo === undefined ? 'no usable size' : 'total size limit reached';
       let done = false;
+      let hitTotal = false;
+      // No size at least this wide, or of unknown width, is tried: a wider one cannot fit where a narrower one did not.
+      let tooBigFrom = squeezedTo === undefined ? undefined : squeezedTo + 1;
       for (const rendition of renditionsToTry(candidate, params.max_width)) {
+        if (tooBigFrom !== undefined && (rendition.width === 0 || rendition.width >= tooBigFrom)) continue;
+        const budget = MAX_TOTAL_BYTES - totalBytes;
+        if (budget <= 0) { lastError = 'total size limit reached'; totalReached = true; break; }
         try {
-          const budget = Math.min(MAX_IMAGE_BYTES, MAX_TOTAL_BYTES - totalBytes);
-          if (budget <= 0) { lastError = 'total size limit reached'; break; }
           const { data, mimeType } = await this.api.fetchImage(rendition.url, budget);
           totalBytes += data.length;
           images.push({ data: data.toString('base64'), mimeType });
@@ -785,25 +810,43 @@ export class RedditTools {
             bytes: data.length,
             mime_type: mimeType,
           });
+          if (hitTotal) squeezedTo = rendition.width;
           done = true;
           break;
         } catch (e: any) {
+          if (e instanceof LoggedOutAccessEndedError) throw e;
           lastError = e?.message ?? String(e);
+          if (e instanceof ImageTooLargeError) {
+            // Already at a size that fit an earlier image: the total is spent, so the call ends here.
+            if (squeezedTo !== undefined) { lastError = 'total size limit reached'; totalReached = true; break; }
+            tooBigFrom = rendition.width;
+            // It would have fit an empty call, so the call's total is what refused it.
+            if (totalBytes > 0 && (e.bytes === undefined || e.bytes <= MAX_TOTAL_BYTES)) {
+              hitTotal = true;
+              lastError = 'total size limit reached';
+            }
+          }
           // A rate-limit refusal will not improve with a smaller size.
           if (/rate limit/i.test(lastError)) break;
         }
       }
       if (done) found++;
-      else skipped.push({ url: candidate.renditions[0]?.url ?? '', reason: lastError });
+      else {
+        skipped.push({ url: candidate.renditions[0]?.url ?? '', reason: lastError });
+        if (hitTotal) totalReached = true;
+      }
     }
 
     const notFetched = all.length - processed;
+    const notFetchedNote = found >= params.max_images
+      ? `${notFetched} more image(s) found but not fetched because of max_images (${params.max_images}); raise it (max 10) to get them.`
+      : `${notFetched} more image(s) found but not fetched: this call reached its size limit of ${MAX_TOTAL_BYTES / (1024 * 1024)} MiB of images. A smaller max_width fits more images into one call.`;
     return {
       summary: {
         post: { id: post.id, title: post.title, subreddit: post.subreddit, permalink: `https://reddit.com${post.permalink}` },
         images_returned: images.length,
         images: returned,
-        ...(notFetched > 0 ? { not_fetched: notFetched, note: `${notFetched} more image(s) found but not fetched because of max_images (${params.max_images}); raise it (max 10) to get them.` } : {}),
+        ...(notFetched > 0 ? { not_fetched: notFetched, note: notFetchedNote } : {}),
         ...(skipped.length ? { skipped } : {}),
         ...(all.length === 0 && skipped.length === 0 ? { note: noImagesNote(post, params.include_comments) } : {}),
       },
