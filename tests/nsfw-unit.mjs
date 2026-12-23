@@ -430,6 +430,25 @@ try {
     mockReddit({ post: orphan, image: PNG });
     assert.equal((await client('ask').tools.getPostImages(images({}))).summary.images_returned, 1);
   }
+  // A crosspost of a crosspost: every post in the chain has to pass, and a chain that ends at a post
+  // Reddit did not send does not.
+  for (const [ancestor, said] of [
+    [{ crosspost_parent: 't3_root', crosspost_parent_list: [{ id: 'root', over_18: true }] }, /^The post this crosspost shares is marked NSFW\./],
+    [{ crosspost_parent: 't3_root', crosspost_parent_list: [] }, /^Reddit did not say whether the post this crosspost shares is NSFW\./],
+  ]) {
+    const nested = crosspost(false, ownPreview);
+    Object.assign(nested.data.crosspost_parent_list[0], ancestor);
+    mockReddit({ post: nested, image: PNG });
+    out = await client('never').tools.getPostImages(images({}));
+    assert.deepEqual(imageHosts(), [], 'a locked ancestor locks the crosspost');
+    assert.match(out.summary.skipped[0].reason, said);
+  }
+  {
+    const nested = crosspost(false, ownPreview);
+    Object.assign(nested.data.crosspost_parent_list[0], { crosspost_parent: 't3_root', crosspost_parent_list: [{ id: 'root', over_18: false }] });
+    mockReddit({ post: nested, image: PNG });
+    assert.equal((await client('never').tools.getPostImages(images({}))).summary.images_returned, 1, 'a chain marked not NSFW all the way passes');
+  }
   for (const own of [{}, ownPreview]) {
     mockReddit({ post: crosspost(false, own), image: PNG });
     out = await client('never').tools.getPostImages(images({}));

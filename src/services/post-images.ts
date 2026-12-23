@@ -165,13 +165,30 @@ function withoutCovered(found: ImageCandidate[], list: ImageCandidate[]): ImageC
   return found.filter(c => !c.renditions.some(r => keys.has(urlKey(r.url))));
 }
 
+/**
+ * The posts a crosspost shares, nearest first, and whether the chain ends at a post Reddit named
+ * but did not send. A post that is not a crosspost gives an empty chain.
+ */
+export function sharedPostChain(post: Loose): { chain: Loose[]; unresolved: boolean } {
+  const chain: Loose[] = [];
+  let current = post;
+  for (let depth = 0; depth < 8; depth++) {
+    const next = current.crosspost_parent_list?.[0];
+    if (!next || typeof next !== 'object') return { chain, unresolved: Boolean(current.crosspost_parent) };
+    chain.push(next);
+    current = next;
+  }
+  return { chain, unresolved: true };
+}
+
 /** The post itself: its main image, gallery, inline images and links in its text. */
 export function extractPostImages(post: Loose): ExtractedImages {
   const skipped: SkippedImage[] = [];
-  // A crosspost's images are on the post it shares. Its own preview, when it has one, is only a
-  // copy of the first image, so it must not hide a shared gallery.
+  // A crosspost's images are on the post it shares. Its own preview is a copy of the first image
+  // only: it must not hide a shared gallery, but for a single image it carries the sizes to use.
   const shared: Loose | undefined = post.crosspost_parent_list?.[0];
-  const source: Loose = shared && !post.media_metadata && !post.gallery_data ? shared : post;
+  const hasOwnMedia = Boolean(post.media_metadata || post.gallery_data);
+  const source: Loose = shared && !hasOwnMedia && (shared.media_metadata || shared.gallery_data || !post.preview) ? shared : post;
   let candidates: ImageCandidate[] = [];
 
   if (source.gallery_data || source.media_metadata) {

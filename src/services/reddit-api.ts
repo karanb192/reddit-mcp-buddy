@@ -417,7 +417,7 @@ export class RedditAPI {
           signal: controller.signal,
         });
         if (response.status >= 300 && response.status < 400) {
-          await response.body?.cancel();
+          await discard(response.body);
           const location = response.headers.get('location');
           if (!location) throw new Error(`redirect without a location (HTTP ${response.status})`);
           const next = new URL(location, current).toString();
@@ -429,14 +429,17 @@ export class RedditAPI {
       }
       if (!response || (response.status >= 300 && response.status < 400)) throw new Error('too many redirects');
       if (!response.ok) {
-        await response.body?.cancel();
-        if (response.status === 429) throw new ImageFetchError('the image host is rate limiting (HTTP 429)', 'rate_limited');
+        await discard(response.body);
+        if (response.status === 429) {
+          const delay = this.getRetryAfterDelay(response);
+          throw new ImageFetchError(`The image host is rate limiting (HTTP 429).${delay === null ? '' : ` Retry after ${Math.ceil(delay / 1000)} seconds.`}`, 'rate_limited');
+        }
         throw new Error(`HTTP ${response.status}`);
       }
 
       const declared = Number(response.headers.get('content-length'));
       if (Number.isFinite(declared) && declared > maxBytes) {
-        await response.body?.cancel();
+        await discard(response.body);
         throw new ImageFetchError(`image is ${declared} bytes, over the ${maxBytes} byte limit`, 'too_large', declared);
       }
       const chunks: Uint8Array[] = [];
@@ -448,7 +451,7 @@ export class RedditAPI {
         if (done) break;
         total += value.byteLength;
         if (total > maxBytes) {
-          await reader.cancel();
+          await discard(reader);
           throw new ImageFetchError(`image is over the ${maxBytes} byte limit`, 'too_large');
         }
         chunks.push(value);
@@ -1302,6 +1305,11 @@ export class ImageFetchError extends Error {
     super(message);
     this.name = 'ImageFetchError';
   }
+}
+
+/** Drop a response nobody will read. A failure to drop it must not replace the reason it was dropped. */
+async function discard(stream: { cancel(): Promise<void> } | null | undefined): Promise<void> {
+  try { await stream?.cancel(); } catch { /* the caller's own error is the one that matters */ }
 }
 
 /** Identify an image by its first bytes, so an HTML error page is never returned as an image. */

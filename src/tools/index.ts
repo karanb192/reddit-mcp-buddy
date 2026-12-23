@@ -4,7 +4,7 @@
 
 import { z } from 'zod';
 import { RedditAPI, LoggedOutAccessEndedError, ImageFetchError, matchShareLink, parsePostPath, parseRedditUrl } from '../services/reddit-api.js';
-import { extractPostImages, extractCommentImages, renditionsToTry, ImageCandidate, SkippedImage } from '../services/post-images.js';
+import { extractPostImages, extractCommentImages, renditionsToTry, sharedPostChain, ImageCandidate, SkippedImage } from '../services/post-images.js';
 import { ContentProcessor } from '../services/content-processor.js';
 import { RedditListing, RedditPost } from '../types/reddit.types.js';
 import { NsfwMode, resolveIncludeNsfw, hidesNsfw, lockedOut, nsfwHint, nsfwHiddenNote, NSFW_NEVER_MESSAGE, INCLUDE_NSFW_DESCRIPTION } from '../core/nsfw.js';
@@ -724,7 +724,7 @@ export class RedditTools {
     // 2.75 MiB raw is about 3.7 MiB as base64. Claude Desktop refuses a tool result over 4 MiB (counted
     // base64-encoded), and the MCP SDK's stdio client closes the connection on a message over 10 MiB.
     const MAX_TOTAL_BYTES = 2.75 * 1024 * 1024;
-    const SIZE_NOTE = `this call reached its size limit of ${MAX_TOTAL_BYTES / (1024 * 1024)} MiB of images. A smaller max_width fits more images into one call`;
+    const SIZE_NOTE = `this call reached its size limit of ${MAX_TOTAL_BYTES / (1024 * 1024)} MiB of images. A smaller max_width fits more images into one call.`;
     const MAX_SKIPPED_LISTED = 20;
 
     let postIdentifier: string;
@@ -753,14 +753,14 @@ export class RedditTools {
     }
 
     const skipped: SkippedImage[] = [];
-    // A crosspost shows another post's images, so that post's mark has to pass the lock too.
-    // Reddit can name a shared post without sending it (crosspost_parent set, the list empty): no mark, so locked.
-    const shared: any = post.crosspost_parent_list?.[0];
+    // A crosspost shows another post's images, so on never every post it shares has to be marked not NSFW.
+    // A shared post Reddit names without sending (crosspost_parent set, the list empty) has no mark, so it locks.
+    const { chain, unresolved } = sharedPostChain(post);
     let fromPost = extractPostImages(post);
-    if ((shared || post.crosspost_parent) && lockedOut(this.nsfwMode, shared?.over_18)) {
+    if ([...chain.map(shared => shared.over_18), ...(unresolved ? [undefined] : [])].some(mark => lockedOut(this.nsfwMode, mark))) {
       skipped.push({
-        url: typeof shared?.permalink === 'string' ? `https://reddit.com${shared.permalink}` : '',
-        reason: `${shared?.over_18 ? 'The post this crosspost shares is marked NSFW.' : 'Reddit did not say whether the post this crosspost shares is NSFW.'} ${NSFW_NEVER_MESSAGE}`,
+        url: typeof chain[0]?.permalink === 'string' ? `https://reddit.com${chain[0].permalink}` : '',
+        reason: `${chain.some(shared => shared.over_18) ? 'The post this crosspost shares is marked NSFW.' : 'Reddit did not say whether the post this crosspost shares is NSFW.'} ${NSFW_NEVER_MESSAGE}`,
       });
       fromPost = { candidates: [], skipped: [] };
     }
@@ -783,6 +783,7 @@ export class RedditTools {
     // Enough for every image asked for, one walk down the sizes, and a few dead links. Without it a
     // post with many dead links would spend the whole rate limit while max_images is never reached.
     const maxAttempts = params.max_images + 8;
+    const ATTEMPTS_NOTE = `this call reached its limit of ${maxAttempts} download attempts.`;
     let attempts = 0;
     let totalBytes = 0;
     let found = 0;
@@ -794,7 +795,7 @@ export class RedditTools {
 
     for (const candidate of all) {
       if (found >= params.max_images || stopped) break;
-      if (attempts >= maxAttempts) { stopped = `this call reached its limit of ${maxAttempts} download attempts`; break; }
+      if (attempts >= maxAttempts) { stopped = ATTEMPTS_NOTE; break; }
       processed++;
       let lastError = squeezedTo === undefined ? 'no usable size' : SIZE_LIMIT;
       let done = false;
@@ -805,7 +806,7 @@ export class RedditTools {
         if (tooBigFrom !== undefined && (rendition.width === 0 || rendition.width >= tooBigFrom)) continue;
         const budget = MAX_TOTAL_BYTES - totalBytes;
         if (budget <= 0) { lastError = SIZE_LIMIT; stopped = SIZE_NOTE; break; }
-        if (attempts >= maxAttempts) { lastError = 'download attempt limit reached'; stopped = `this call reached its limit of ${maxAttempts} download attempts`; break; }
+        if (attempts >= maxAttempts) { lastError = 'download attempt limit reached'; stopped = ATTEMPTS_NOTE; break; }
         attempts++;
         try {
           const { data, mimeType } = await this.api.fetchImage(rendition.url, budget);
@@ -829,7 +830,7 @@ export class RedditTools {
           if (e instanceof LoggedOutAccessEndedError) throw e;
           lastError = e?.message ?? String(e);
           if (e instanceof ImageFetchError && e.reason === 'rate_limited') {
-            stopped = 'a rate limit was reached. Wait a minute and call again';
+            stopped = `a rate limit stopped the call. ${lastError}`;
             break;
           }
           if (e instanceof ImageFetchError && e.reason === 'too_large') {
@@ -849,20 +850,24 @@ export class RedditTools {
       if (done) found++;
       else {
         skipped.push({ url: candidate.renditions[0]?.url ?? '', reason: lastError });
-        if (hitTotal) stopped = SIZE_NOTE;
+        // A rate limit or the attempt limit that ended this image is the reason to report, not the size.
+        if (hitTotal) stopped ??= SIZE_NOTE;
       }
     }
 
     const notFetched = all.length - processed;
-    const notFetchedNote = `${notFetched} more image(s) found but not fetched: ` + (stopped ?? (params.max_images < 10
-      ? `max_images is ${params.max_images}; raise it (max 10) to get them`
-      : 'max_images is 10, the most one call returns')) + '.';
+    const reason = stopped ?? (params.max_images < 10
+      ? `max_images is ${params.max_images}; raise it (max 10) to get them.`
+      : 'max_images is 10, the most one call returns.');
+    const stopNote = notFetched > 0 ? `${notFetched} more image(s) found but not fetched: ${reason}`
+      : stopped ? `Stopped at the last image: ${stopped}` : undefined;
     return {
       summary: {
         post: { id: post.id, title: post.title, subreddit: post.subreddit, permalink: `https://reddit.com${post.permalink}` },
         images_returned: images.length,
         images: returned,
-        ...(notFetched > 0 ? { not_fetched: notFetched, note: notFetchedNote } : {}),
+        ...(notFetched > 0 ? { not_fetched: notFetched } : {}),
+        ...(stopNote ? { note: stopNote } : {}),
         // Skipped entries are part of the result's size, and a post's text can link any number of images.
         ...(skipped.length ? { skipped: skipped.slice(0, MAX_SKIPPED_LISTED) } : {}),
         ...(skipped.length > MAX_SKIPPED_LISTED ? { skipped_more: skipped.length - MAX_SKIPPED_LISTED } : {}),

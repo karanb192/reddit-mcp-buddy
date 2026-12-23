@@ -10,6 +10,7 @@ import {
   extractCommentImages,
   renditionsToTry,
   isAllowedImageUrl,
+  sharedPostChain,
 } from '../dist/services/post-images.js';
 import { RedditTools, getPostImagesSchema } from '../dist/tools/index.js';
 import { CacheManager } from '../dist/core/cache.js';
@@ -123,6 +124,30 @@ assert.deepEqual(extractPostImages({ url: 'https://www.reddit.com/r/x/comments/1
   assert.deepEqual(candidates.map(c => c.origin), ['gallery', 'gallery']);
 }
 
+// a single-image crosspost keeps its own preview sizes when the shared post has only the original
+{
+  const { candidates } = extractPostImages({
+    url: 'https://i.redd.it/shared.png', post_hint: 'image',
+    preview: { images: [{ source: { url: preview('shared', 3000), width: 3000, height: 2000 }, resolutions: [{ url: preview('shared', 640), width: 640, height: 427 }] }] },
+    crosspost_parent_list: [{ url: 'https://i.redd.it/shared.png', post_hint: 'image' }],
+  });
+  assert.equal(candidates.length, 1);
+  assert.deepEqual(candidates[0].renditions.map(r => r.width), [3000, 3000, 640]);
+}
+
+// the chain of shared posts: nearest first, and unresolved when Reddit names a post it did not send
+assert.deepEqual(sharedPostChain({ id: 'plain' }), { chain: [], unresolved: false });
+assert.deepEqual(sharedPostChain({ crosspost_parent: 't3_x' }), { chain: [], unresolved: true });
+assert.deepEqual(sharedPostChain({ crosspost_parent: 't3_x', crosspost_parent_list: [] }), { chain: [], unresolved: true });
+{
+  const root = { id: 'root' };
+  const mid = { id: 'mid', crosspost_parent: 't3_root', crosspost_parent_list: [root] };
+  assert.deepEqual(sharedPostChain({ crosspost_parent_list: [mid] }), { chain: [mid, root], unresolved: false });
+  assert.equal(sharedPostChain({ crosspost_parent_list: [{ id: 'mid', crosspost_parent: 't3_gone' }] }).unresolved, true);
+  const loop = { id: 'loop' }; loop.crosspost_parent_list = [loop];
+  assert.equal(sharedPostChain(loop).unresolved, true, 'a chain that never ends is unresolved');
+}
+
 // a run of text far longer than any Reddit image URL is not taken as one
 {
   const long = 'https://i.redd.it/' + 'a'.repeat(600) + '.png';
@@ -211,8 +236,20 @@ await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000),
 
 mockFetch(() => body('nope', 404));
 await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), e => !(e instanceof ImageFetchError) && /HTTP 404/.test(e.message));
-mockFetch(() => body('slow down', 429, { 'retry-after': '30' }));
-await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), e => e instanceof ImageFetchError && e.reason === 'rate_limited' && /HTTP 429/.test(e.message));
+mockFetch(() => body('slow down', 429, { 'retry-after': '180' }));
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000),
+  e => e instanceof ImageFetchError && e.reason === 'rate_limited' && e.message === 'The image host is rate limiting (HTTP 429). Retry after 180 seconds.');
+mockFetch(() => body('slow down', 429));
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000),
+  e => e instanceof ImageFetchError && e.message === 'The image host is rate limiting (HTTP 429).');
+// a response that cannot be dropped cleanly still fails for its own reason
+const undroppable = (status, headers = {}) => ({ status, ok: status >= 200 && status < 300, headers: new Headers(headers), body: { cancel: async () => { throw new Error('cancel failed'); }, getReader() { throw new Error('must not be read'); } } });
+mockFetch(() => undroppable(429));
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), e => e instanceof ImageFetchError && e.reason === 'rate_limited');
+mockFetch(() => undroppable(200, { 'content-length': '5000' }));
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), e => e instanceof ImageFetchError && e.reason === 'too_large' && e.bytes === 5000);
+mockFetch(() => undroppable(302, { location: 'https://evil.example/x' }));
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), /redirected away from the Reddit image hosts/);
 
 mockFetch(() => { throw new Error('must not be called'); });
 await assert.rejects(api.fetchImage('https://i.imgur.com/a.png', 1000), /not a Reddit image host/);
@@ -392,7 +429,7 @@ const args = extra => getPostImagesSchema.parse({ post_id: 'p1', subreddit: 'sub
   assert.equal(out.summary.images_returned, 1);
   assert.match(out.summary.skipped[0].reason, /HTTP 429/);
   assert.equal(out.summary.not_fetched, 3);
-  assert.match(out.summary.note, /3 more image\(s\) found but not fetched: a rate limit was reached\. Wait a minute and call again\./);
+  assert.equal(out.summary.note, '3 more image(s) found but not fetched: a rate limit stopped the call. The image host is rate limiting (HTTP 429).');
 
   let left = 2;
   const made = makeApi();
@@ -404,6 +441,22 @@ const args = extra => getPostImagesSchema.parse({ post_id: 'p1', subreddit: 'sub
   assert.equal(requests.length, 2);
   assert.deepEqual(limited.summary.skipped.map(s => s.reason), ['Rate limit reached (60/60). Wait 30 seconds.']);
   assert.equal(limited.summary.not_fetched, 2);
+  assert.equal(limited.summary.note, '2 more image(s) found but not fetched: a rate limit stopped the call. Rate limit reached (60/60). Wait 30 seconds.');
+
+  // A 429 on the smaller size of an image the total refused is reported as the rate limit, with the
+  // host's own delay, not as the size limit. With nothing left to fetch the note still says why.
+  const mib = n => Buffer.concat([PNG, Buffer.alloc(Math.round(n * 1024 * 1024) - PNG.length, 1)]);
+  const sized = buf => body(buf, 200, { 'content-length': String(buf.length) });
+  for (const [count, note] of [
+    [5, '2 more image(s) found but not fetched: a rate limit stopped the call. The image host is rate limiting (HTTP 429). Retry after 180 seconds.'],
+    [3, 'Stopped at the last image: a rate limit stopped the call. The image host is rate limiting (HTTP 429). Retry after 180 seconds.'],
+  ]) {
+    const { tools: t } = toolFor(baseGallery(count), [], url => url.includes('g2.png?small') ? body('', 429, { 'retry-after': '180' }) : sized(mib(1.2)));
+    const o = await t.getPostImages(args({ max_images: 10 }));
+    assert.deepEqual(requests.map(r => r.url.match(/(g\d)\.png\?(\w+)/).slice(1).join(' ')), ['g0 mid', 'g1 mid', 'g2 mid', 'g2 small']);
+    assert.equal(o.summary.note, note);
+    assert.match(o.summary.skipped[0].reason, /HTTP 429/);
+  }
 }
 
 // The note about max_images does not tell the caller to raise it past its maximum.
