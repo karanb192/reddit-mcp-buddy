@@ -164,8 +164,9 @@ Let the assistant look at a post's images, not just their links. Returns the ima
 - max_images: 1-10, default 4
 - max_width: 256-4096, default 1600. A preferred maximum, not a hard cap: the largest size Reddit offers at or under it is tried first, then smaller ones, and a wider size is returned only when none of those downloads
 - Only i.redd.it, preview.redd.it and external-preview.redd.it are fetched, and redirects to other hosts are refused
+- The text list names at most 20 skipped images and counts the rest
 - A call returns at most 2.75 MB of images (about 3.7 MB once base64-encoded, under Claude Desktop's 4 MB limit on a tool result). An image that does not fit in what is left is tried at smaller sizes, never a larger one. The images after it are tried once each, at the size that fit or smaller, and the first that does not fit ends the call: the rest are listed as not fetched. Call again with a smaller `max_width` to fit more
-- Each download attempt counts as one request against the rate limit, so an image retried at another size counts more than once
+- Each request to an image host counts against the rate limit, so an image retried at another size counts more than once, and so does a redirect. A call makes at most `max_images` + 8 download attempts, and it ends as soon as the rate limit or the image host (HTTP 429) refuses one
 ```
 
 ### `user_analysis`
@@ -351,7 +352,7 @@ Credentials must come from environment variables (or extension config fields, wh
 
 Posting uses your account. The server enforces registration, rate limits, and duplicate checks; human approval also depends on the client:
 
-- **Off by default.** Without `REDDIT_BUDDY_WRITE`, the write tools do not exist: read-only installs see only the 6 read tools, and pay zero extra context.
+- **Off by default.** Without `REDDIT_BUDDY_WRITE`, the write tools do not exist: read-only installs see only the read tools, and pay zero extra context.
 - **stdio only.** The HTTP transport has no authentication, so write tools refuse to register there. No process on your machine or network can turn the HTTP endpoint into a posting proxy.
 - **Confirmation depends on the client.** Clients supporting [MCP elicitation](https://modelcontextprotocol.io/specification/latest) get a confirmation prompt with the target, account, content preview, full content length, and post options. The prompt requires an explicit acceptance. Previews can be truncated, so review the full draft in your client first. Without elicitation, the server requires a preview or successful dry run followed by the identical payload within 15 minutes. It cannot verify that a human approved that repeat: approval depends on the client's tool prompt and the model following instructions. Only enable posting in a client whose approval behavior you trust.
 - **Hourly caps you cannot raise.** At most 5 posts/hour, 30 comments/hour, and 15 seconds between writes, enforced in the server. Environment variables can tighten these, never loosen them. Honest limit: the caps live in the server process (a restart resets the hour, parallel sessions have separate caps, and a fork of this open-source code can remove them). They exist to make casual abuse pointless, not to stop a determined operator.

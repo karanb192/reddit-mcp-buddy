@@ -419,6 +419,17 @@ try {
     assert.deepEqual(out.summary.skipped.map(s => s.url), ['https://reddit.com/r/other/comments/orig/t/']);
     assert.match(out.summary.skipped[0].reason, said);
   }
+  // Reddit named a shared post but did not send it: there is no mark to pass, so never keeps the image out.
+  for (const list of [[], undefined]) {
+    const orphan = t3('p1', false, { is_self: false, selftext: '', url: 'https://i.redd.it/shared.png', crosspost_parent: 't3_orig', ...ownPreview });
+    if (list) orphan.data.crosspost_parent_list = list;
+    mockReddit({ post: orphan, image: PNG });
+    out = await client('never').tools.getPostImages(images({}));
+    assert.deepEqual(imageHosts(), [], 'a crosspost with no shared post in hand is locked');
+    assert.match(out.summary.skipped[0].reason, /^Reddit did not say whether the post this crosspost shares is NSFW\./);
+    mockReddit({ post: orphan, image: PNG });
+    assert.equal((await client('ask').tools.getPostImages(images({}))).summary.images_returned, 1);
+  }
   for (const own of [{}, ownPreview]) {
     mockReddit({ post: crosspost(false, own), image: PNG });
     out = await client('never').tools.getPostImages(images({}));

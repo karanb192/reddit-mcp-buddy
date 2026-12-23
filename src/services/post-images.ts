@@ -51,6 +51,9 @@ function unescapeUrl(url: string): string {
   return url.replace(/&amp;/g, '&');
 }
 
+/** Reddit's own image URLs are a few hundred characters; a longer run in text is not one, and it would bloat the result. */
+const MAX_LINK_LENGTH = 512;
+
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)(?:$|\?)/i;
 const REDDIT_IMAGE_URL_RE = /https:\/\/(?:i|preview|external-preview)\.redd\.it\/[^\s)\]>"']+/gi;
 
@@ -136,7 +139,7 @@ function fromTextLinks(
   const urls = new Set<string>();
   for (const m of text.matchAll(REDDIT_IMAGE_URL_RE)) {
     const url = unescapeUrl(m[0]).replace(/[.,;]+$/, '');
-    if (isAllowedImageUrl(url)) urls.add(url);
+    if (url.length <= MAX_LINK_LENGTH && isAllowedImageUrl(url)) urls.add(url);
   }
   return [...urls].map(url => ({ origin, ...extra, linked: true as const, renditions: [{ url, width: 0, height: 0 }] }));
 }
@@ -165,10 +168,10 @@ function withoutCovered(found: ImageCandidate[], list: ImageCandidate[]): ImageC
 /** The post itself: its main image, gallery, inline images and links in its text. */
 export function extractPostImages(post: Loose): ExtractedImages {
   const skipped: SkippedImage[] = [];
-  // A crosspost of an image post carries the image on the parent.
-  const source: Loose = post.crosspost_parent_list?.[0] && !post.preview && !post.media_metadata && !post.gallery_data
-    ? post.crosspost_parent_list[0]
-    : post;
+  // A crosspost's images are on the post it shares. Its own preview, when it has one, is only a
+  // copy of the first image, so it must not hide a shared gallery.
+  const shared: Loose | undefined = post.crosspost_parent_list?.[0];
+  const source: Loose = shared && !post.media_metadata && !post.gallery_data ? shared : post;
   let candidates: ImageCandidate[] = [];
 
   if (source.gallery_data || source.media_metadata) {

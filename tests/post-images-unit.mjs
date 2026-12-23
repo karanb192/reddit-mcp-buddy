@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { RedditAPI, ImageTooLargeError } from '../dist/services/reddit-api.js';
+import { RedditAPI, ImageFetchError } from '../dist/services/reddit-api.js';
 import {
   extractPostImages,
   extractCommentImages,
@@ -109,6 +109,27 @@ assert.deepEqual(extractPostImages({ url: 'https://www.reddit.com/r/x/comments/1
   assert.equal(candidates[0].renditions[0].url, 'https://i.redd.it/parent.png');
 }
 
+// a crosspost's own preview does not hide the gallery of the post it shares
+{
+  const { candidates } = extractPostImages({
+    url: 'https://www.reddit.com/gallery/orig', post_hint: 'link',
+    preview: { images: [{ source: { url: preview('thumb', 640), width: 640, height: 400 }, resolutions: [] }] },
+    crosspost_parent_list: [{
+      is_gallery: true, url: 'https://www.reddit.com/gallery/orig',
+      gallery_data: { items: [{ media_id: 'a' }, { media_id: 'b' }] },
+      media_metadata: Object.fromEntries(['a', 'b'].map(id => [id, { status: 'valid', e: 'Image', s: { u: `https://preview.redd.it/${id}.jpg?x=1`, x: 2000, y: 1000 } }])),
+    }],
+  });
+  assert.deepEqual(candidates.map(c => c.origin), ['gallery', 'gallery']);
+}
+
+// a run of text far longer than any Reddit image URL is not taken as one
+{
+  const long = 'https://i.redd.it/' + 'a'.repeat(600) + '.png';
+  const { candidates } = extractPostImages({ is_self: true, url: 'https://www.reddit.com/r/x/comments/1/t/', selftext: `${long} https://i.redd.it/ok.png` });
+  assert.deepEqual(candidates.map(c => c.renditions[0].url), ['https://i.redd.it/ok.png']);
+}
+
 // comments: found depth first with their author, text links included, foreign links ignored
 {
   const comment = (id, extra, replies = '') => ({ kind: 't1', data: { id, author: 'u_' + id, body: '', replies, ...extra } });
@@ -183,13 +204,15 @@ await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), /not a PNG
 
 mockFetch(() => body(PNG));
 await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 50),
-  e => e instanceof ImageTooLargeError && e.bytes === undefined && /over the 50 byte limit/.test(e.message));
+  e => e instanceof ImageFetchError && e.reason === 'too_large' && e.bytes === undefined && /over the 50 byte limit/.test(e.message));
 mockFetch(() => body(PNG, 200, { 'content-length': '999999' }));
 await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000),
-  e => e instanceof ImageTooLargeError && e.bytes === 999999 && /999999 bytes, over the 1000/.test(e.message));
+  e => e instanceof ImageFetchError && e.reason === 'too_large' && e.bytes === 999999 && /999999 bytes, over the 1000/.test(e.message));
 
 mockFetch(() => body('nope', 404));
-await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), /HTTP 404/);
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), e => !(e instanceof ImageFetchError) && /HTTP 404/.test(e.message));
+mockFetch(() => body('slow down', 429, { 'retry-after': '30' }));
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), e => e instanceof ImageFetchError && e.reason === 'rate_limited' && /HTTP 429/.test(e.message));
 
 mockFetch(() => { throw new Error('must not be called'); });
 await assert.rejects(api.fetchImage('https://i.imgur.com/a.png', 1000), /not a Reddit image host/);
@@ -197,18 +220,32 @@ await assert.rejects(api.fetchImage('http://i.redd.it/a.png', 1000), /not a Redd
 assert.equal(requests.length, 0, 'a refused host is never contacted');
 
 // redirects: followed inside the allowlist, refused outside it, bounded
+let counted = recorded;
 mockFetch(url => url.endsWith('/hop') ? body(PNG) : body('', 302, { location: 'https://preview.redd.it/hop' }));
 assert.equal((await api.fetchImage('https://i.redd.it/start', 1000)).mimeType, 'image/png');
 assert.equal(requests.length, 2);
+assert.equal(recorded - counted, 2, 'a redirect is a request: both count against the rate limit');
 mockFetch(() => body('', 301, { location: 'https://evil.example/steal' }));
 await assert.rejects(api.fetchImage('https://i.redd.it/start', 1000), /redirected away from the Reddit image hosts/);
 assert.equal(requests.length, 1, 'the off-list redirect target is never requested');
+counted = recorded;
 mockFetch(() => body('', 302, { location: 'https://i.redd.it/loop' }));
 await assert.rejects(api.fetchImage('https://i.redd.it/loop', 1000), /too many redirects/);
+assert.equal(requests.length, 4);
+assert.equal(recorded - counted, 4);
+// the limiter can refuse in the middle of a redirect chain
+{
+  let left = 1;
+  const { api: tight } = makeApi();
+  tight.rateLimiter = { canMakeRequest: () => left > 0, recordRequest() { left--; }, getErrorMessage: () => 'rate limit reached' };
+  mockFetch(() => body('', 302, { location: 'https://i.redd.it/next' }));
+  await assert.rejects(tight.fetchImage('https://i.redd.it/start', 1000), e => e instanceof ImageFetchError && e.reason === 'rate_limited');
+  assert.equal(requests.length, 1, 'the redirect target is not requested once the limit is spent');
+}
 
 allow = false;
 mockFetch(() => { throw new Error('must not be called'); });
-await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), /rate limit reached/);
+await assert.rejects(api.fetchImage('https://i.redd.it/a.png', 1000), e => e instanceof ImageFetchError && e.reason === 'rate_limited' && /rate limit reached/.test(e.message));
 allow = true;
 
 // ── the tool: sizes, fallbacks, limits ───────────────────────────────────────
@@ -318,6 +355,67 @@ const args = extra => getPostImagesSchema.parse({ post_id: 'p1', subreddit: 'sub
   assert.match(out.summary.note, /2 more image\(s\) found but not fetched: this call reached its size limit of 2\.75 MiB of images\. A smaller max_width/);
 }
 
+// After the total was reached an image gets one request, whatever the failure: a 404 is not retried smaller.
+{
+  const mib = n => Buffer.concat([PNG, Buffer.alloc(Math.round(n * 1024 * 1024) - PNG.length, 1)]);
+  const sized = buf => body(buf, 200, { 'content-length': String(buf.length) });
+  const g = baseGallery(5, 320);
+  for (const m of Object.values(g.media_metadata)) m.p = [{ u: m.p[0].u.replace('?small', '?tiny'), x: 108, y: 72 }, { u: m.p[0].u, x: 320, y: 213 }, { u: m.s.u.replace('?big', '?mid'), x: 800, y: 500 }];
+  const { tools } = toolFor(g, [], url => url.includes('g3.png') ? body('', 404) : sized(url.includes('?mid') ? mib(1.2) : mib(0.05)));
+  const out = await tools.getPostImages(args({ max_images: 10 }));
+  assert.deepEqual(requests.map(r => r.url.match(/(g\d)\.png\?(\w+)/).slice(1).join(' ')),
+    ['g0 mid', 'g1 mid', 'g2 mid', 'g2 small', 'g3 small', 'g4 small'], 'g3 answered 404 at the size that fit and was not asked for its 108px copy');
+  assert.deepEqual(out.summary.images.map(i => i.width), [800, 800, 320, 320]);
+  assert.match(out.summary.skipped[0].reason, /HTTP 404/);
+}
+
+// Dead links do not spend the rate limit: a call makes at most max_images + 8 download attempts.
+{
+  const links = Array.from({ length: 100 }, (_, i) => `https://i.redd.it/dead${i}.png`).join(' ');
+  const post = { id: 'p1', title: 'T', subreddit: 'sub', permalink: '/r/sub/comments/p1/t/', url: 'https://www.reddit.com/r/sub/comments/p1/t/', is_self: true, over_18: false, selftext: links };
+  const before = recorded;
+  const { tools } = toolFor(post, [], () => body('', 404));
+  const out = await tools.getPostImages(args({ max_images: 1 }));
+  assert.equal(requests.length, 9);
+  assert.equal(recorded - before, 9);
+  assert.equal(out.summary.images_returned, 0);
+  assert.equal(out.summary.skipped.length, 9);
+  assert.equal(out.summary.not_fetched, 91);
+  assert.match(out.summary.note, /^91 more image\(s\) found but not fetched: this call reached its limit of 9 download attempts\.$/);
+}
+
+// The image host saying 429, or this server's own limiter refusing, ends the call at once.
+{
+  const { tools } = toolFor(baseGallery(5), [], url => url.includes('g1') ? body('', 429) : body(PNG));
+  const out = await tools.getPostImages(args({ max_images: 5 }));
+  assert.deepEqual(requests.map(r => r.url.match(/(g\d)\.png\?(\w+)/).slice(1).join(' ')), ['g0 mid', 'g1 mid'], 'no smaller size and no later image after a 429');
+  assert.equal(out.summary.images_returned, 1);
+  assert.match(out.summary.skipped[0].reason, /HTTP 429/);
+  assert.equal(out.summary.not_fetched, 3);
+  assert.match(out.summary.note, /3 more image\(s\) found but not fetched: a rate limit was reached\. Wait a minute and call again\./);
+
+  let left = 2;
+  const made = makeApi();
+  made.api.rateLimiter = { canMakeRequest: () => left > 0, recordRequest() { left--; }, getErrorMessage: () => 'Rate limit reached (60/60). Wait 30 seconds.' };
+  made.api.getPost = async () => listingFor(baseGallery(5));
+  mockFetch(() => body(PNG));
+  const limited = await new RedditTools(made.api).getPostImages(args({ max_images: 5 }));
+  assert.equal(limited.summary.images_returned, 2);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(limited.summary.skipped.map(s => s.reason), ['Rate limit reached (60/60). Wait 30 seconds.']);
+  assert.equal(limited.summary.not_fetched, 2);
+}
+
+// The note about max_images does not tell the caller to raise it past its maximum.
+{
+  let { tools } = toolFor(baseGallery(12, 320), [], () => body(PNG));
+  let out = await tools.getPostImages(args({ max_images: 10 }));
+  assert.equal(out.summary.note, '2 more image(s) found but not fetched: max_images is 10, the most one call returns.');
+  ({ tools } = toolFor(baseGallery(12, 320), [], () => body(PNG)));
+  out = await tools.getPostImages(args({ max_images: 3 }));
+  assert.equal(out.summary.note, '9 more image(s) found but not fetched: max_images is 3; raise it (max 10) to get them.');
+}
+
 // An image too big for any call is not the total's doing: it is tried smaller and the call goes on.
 {
   const mib = n => Buffer.concat([PNG, Buffer.alloc(Math.round(n * 1024 * 1024) - PNG.length, 1)]);
@@ -366,7 +464,25 @@ await assert.rejects(new RedditTools(makeApi().api).getPostImages(getPostImagesS
   assert.equal(out.summary.skipped[0].reason, 'total size limit reached');
   assert.equal(out.summary.not_fetched, 1, 'the fourth was not requested');
   const encoded = out.images.reduce((n, i) => n + i.data.length, 0);
-  assert.ok(encoded + JSON.stringify(out.summary).length < 4 * 1024 * 1024, 'base64 images plus manifest fit in 4 MiB');
+  assert.ok(encoded + JSON.stringify(out.summary, null, 2).length < 4 * 1024 * 1024, 'base64 images plus manifest fit in 4 MiB');
+}
+
+// The skipped list is part of the result: it names at most 20 images however many the text links,
+// and the result as the MCP layer sends it stays under 4 MiB with the image budget full.
+{
+  const full = Buffer.concat([PNG, Buffer.alloc(Math.round(2.75 * 1024 * 1024 / 2) - PNG.length, 1)]);
+  const link = i => 'https://external-preview.redd.it/' + String(i).padStart(5, '0') + 'x'.repeat(470) + '.png';
+  const comments = Array.from({ length: 100 }, (_, c) => ({ kind: 't1', data: { id: 'c' + c, author: 'someone', replies: '',
+    body: Array.from({ length: 18 }, (_, i) => link(c * 18 + i)).join(' ') } }));
+  const { api } = makeApi();
+  api.getPost = async () => listingFor(baseGallery(2), comments);
+  mockFetch(() => body(full));
+  const out = await new RedditTools(api, 'never').getPostImages(args({ include_comments: true, max_images: 10 }));
+  assert.equal(out.summary.images_returned, 2);
+  assert.equal(out.summary.skipped.length, 20);
+  assert.equal(out.summary.skipped_more, 1780);
+  const sent = JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(out.summary, null, 2) }, ...out.images.map(i => ({ type: 'image', data: i.data, mimeType: i.mimeType }))] });
+  assert.ok(sent.length < 4 * 1024 * 1024, `the serialized result is ${sent.length} bytes`);
 }
 
 // The NSFW lock (REDDIT_BUDDY_NSFW=never) is tested with the other tools' lock cases in nsfw-unit.mjs.

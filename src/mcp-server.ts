@@ -396,7 +396,7 @@ POSTING (write tools enabled, acting as u/${services.actingUser}):
     },
     {
       name: 'get_post_images',
-      description: 'Look at the images of a Reddit post: returns them as real images you can see (PNG, JPEG, GIF or WebP), plus a text list saying where each came from. Use it when get_post_details shows an image post (is_text_post false with an i.redd.it url) or a gallery, or when the answer is in a screenshot or table. Handles single images, galleries and inline images; set include_comments to also get images posted in comments. Only Reddit-hosted images (i.redd.it, preview.redd.it) are fetched. Each download attempt counts as one request against the rate limit, including a retry at another size after a failed download. Requires EITHER url OR post_id; give subreddit with post_id to save a call.',
+      description: 'Look at the images of a Reddit post: returns them as real images you can see (PNG, JPEG, GIF or WebP), plus a text list saying where each came from. Use it when get_post_details shows an image post (is_text_post false with an i.redd.it url) or a gallery, or when the answer is in a screenshot or table. Handles single images, galleries and inline images; set include_comments to also get images posted in comments. Only Reddit-hosted images (i.redd.it, preview.redd.it, external-preview.redd.it) are fetched. Each download attempt counts against the rate limit, including a retry at another size after a failed download, and a call makes at most max_images + 8 attempts. Requires EITHER url OR post_id; give subreddit with post_id to save a call.',
       inputSchema: zodSchemaToMCPInputSchema(getPostImagesSchema, 'get_post_images'),
       annotations: { readOnlyHint: true }
     },

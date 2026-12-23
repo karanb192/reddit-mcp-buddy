@@ -392,31 +392,32 @@ export class RedditAPI {
   /**
    * Download one image from a Reddit image host. Only i.redd.it, preview.redd.it and
    * external-preview.redd.it are fetched, including after redirects. No Reddit
-   * credentials are sent to the image host. Each download counts against the rate limit.
-   * Throws ImageTooLargeError when the body is over maxBytes, and an Error when it is not a PNG, JPEG, GIF or WebP.
+   * credentials are sent to the image host. Each request, redirects included, counts against the rate limit.
+   * Throws ImageFetchError when the body is over maxBytes or a rate limit refuses the request,
+   * and an Error when the body is not a PNG, JPEG, GIF or WebP.
    */
   async fetchImage(url: string, maxBytes: number): Promise<{ data: Buffer; mimeType: string }> {
     this.assertCredentials();
     if (!isAllowedImageUrl(url)) {
       throw new Error('not a Reddit image host');
     }
-    if (!this.rateLimiter.canMakeRequest()) {
-      throw new Error(this.rateLimiter.getErrorMessage(this.auth.isAuthenticated()));
-    }
-    this.rateLimiter.recordRequest();
-
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
     try {
       let current = url;
       let response: Response | undefined;
       for (let hops = 0; hops <= 3; hops++) {
+        if (!this.rateLimiter.canMakeRequest()) {
+          throw new ImageFetchError(this.rateLimiter.getErrorMessage(this.auth.isAuthenticated()), 'rate_limited');
+        }
+        this.rateLimiter.recordRequest();
         response = await fetch(current, {
           headers: { 'User-Agent': this.auth.getUserAgent(), 'Accept': 'image/*' },
           redirect: 'manual',
           signal: controller.signal,
         });
         if (response.status >= 300 && response.status < 400) {
+          await response.body?.cancel();
           const location = response.headers.get('location');
           if (!location) throw new Error(`redirect without a location (HTTP ${response.status})`);
           const next = new URL(location, current).toString();
@@ -427,12 +428,16 @@ export class RedditAPI {
         break;
       }
       if (!response || (response.status >= 300 && response.status < 400)) throw new Error('too many redirects');
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        await response.body?.cancel();
+        if (response.status === 429) throw new ImageFetchError('the image host is rate limiting (HTTP 429)', 'rate_limited');
+        throw new Error(`HTTP ${response.status}`);
+      }
 
       const declared = Number(response.headers.get('content-length'));
       if (Number.isFinite(declared) && declared > maxBytes) {
         await response.body?.cancel();
-        throw new ImageTooLargeError(`image is ${declared} bytes, over the ${maxBytes} byte limit`, declared);
+        throw new ImageFetchError(`image is ${declared} bytes, over the ${maxBytes} byte limit`, 'too_large', declared);
       }
       const chunks: Uint8Array[] = [];
       let total = 0;
@@ -444,7 +449,7 @@ export class RedditAPI {
         total += value.byteLength;
         if (total > maxBytes) {
           await reader.cancel();
-          throw new ImageTooLargeError(`image is over the ${maxBytes} byte limit`);
+          throw new ImageFetchError(`image is over the ${maxBytes} byte limit`, 'too_large');
         }
         chunks.push(value);
       }
@@ -1287,11 +1292,15 @@ export class RedditAPI {
   }
 }
 
-/** An image over the byte limit it was fetched with. `bytes` is its size when the host declared one. */
-export class ImageTooLargeError extends Error {
-  constructor(message: string, readonly bytes?: number) {
+/**
+ * A failed image download whose cause decides what a caller does next: another size can fix
+ * too_large, nothing in the same call fixes rate_limited (this server's limiter, or HTTP 429
+ * from the image host). `bytes` is the image's size when the host declared one.
+ */
+export class ImageFetchError extends Error {
+  constructor(message: string, readonly reason: 'too_large' | 'rate_limited', readonly bytes?: number) {
     super(message);
-    this.name = 'ImageTooLargeError';
+    this.name = 'ImageFetchError';
   }
 }
 
