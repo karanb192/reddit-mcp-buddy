@@ -103,18 +103,19 @@ jobs:
         run: ./mcp-publisher login github-oidc
 
       # npm accepts a publish before it serves the version, and the registry rejects a version npm cannot find yet.
+      # npm took 75 s to over 5 minutes across five releases, so the wait is 15 minutes.
       - name: Wait for npm to serve this version
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          for attempt in $(seq 1 20); do
+          for attempt in $(seq 1 60); do
             if curl -fs --max-time 20 "https://registry.npmjs.org/reddit-mcp-buddy/$VERSION" > /dev/null; then
               echo "npm serves reddit-mcp-buddy@$VERSION"
               exit 0
             fi
-            echo "npm does not serve $VERSION yet (attempt $attempt/20)"
+            echo "npm does not serve $VERSION yet (attempt $attempt/60)"
             sleep 15
           done
-          echo "::error::npm still does not serve reddit-mcp-buddy@$VERSION after 20 attempts"
+          echo "::error::npm still does not serve reddit-mcp-buddy@$VERSION after 60 attempts. Once it does, re-run this job: the npm step skips a version that is already published."
           exit 1
 
       - name: Publish to MCP Registry
