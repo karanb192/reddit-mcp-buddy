@@ -176,7 +176,9 @@ impl<P: Provider> Service<P> {
                 if session.form.is_some() {
                     return Some(error(id, -32600, "Already initialized"));
                 }
-                if !params["capabilities"].is_object()
+                let elicitation = params["capabilities"].get("elicitation");
+                if elicitation.is_some_and(|v| !v.is_object())
+                    || !params["capabilities"].is_object()
                     || !params["protocolVersion"].is_string()
                     || params["capabilities"]["elicitation"]
                         .get("form")
@@ -188,7 +190,9 @@ impl<P: Provider> Service<P> {
                         "Invalid client capabilities or protocol version",
                     ));
                 }
-                session.form = Some(params["capabilities"]["elicitation"]["form"].is_object());
+                // Older clients advertise form support with an empty object.
+                session.form =
+                    Some(elicitation.is_some_and(|v| v == &json!({}) || v["form"].is_object()));
                 self.initialize(params, writer)
             }
             "ping" => json!({}),

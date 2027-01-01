@@ -19,7 +19,7 @@ async function check(transport) {
   const client = new Client({ name: 'smoke', version: '1' });
   try {
     await client.connect(transport);
-    assert.deepEqual((await client.listTools()).tools, contract.tools.slice(0, 7));
+    assert.deepEqual((await client.listTools()).tools, contract.tools.filter(t => contract.readOnly.includes(t.name)));
     const call = (name, args) => client.callTool({ name, arguments: args });
     const result = await call('reddit_explain', { term: 'AMA' });
     assert.deepEqual(JSON.parse(result.content[0].text), contract.terms.ama);

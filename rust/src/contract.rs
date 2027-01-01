@@ -4,8 +4,18 @@ use std::sync::LazyLock;
 pub static CONTRACT: LazyLock<V> =
     LazyLock::new(|| serde_json::from_str(include_str!("../contract.json")).unwrap());
 pub fn tools(write: bool) -> &'static [V] {
-    let tools = arr(&CONTRACT["tools"]);
-    if write { tools } else { &tools[..7] }
+    static READ_ONLY: LazyLock<Vec<V>> = LazyLock::new(|| {
+        arr(&CONTRACT["tools"])
+            .iter()
+            .filter(|t| arr(&CONTRACT["readOnly"]).contains(&t["name"]))
+            .cloned()
+            .collect()
+    });
+    if write {
+        arr(&CONTRACT["tools"])
+    } else {
+        &READ_ONLY
+    }
 }
 
 pub fn too_large(v: &V) -> bool {

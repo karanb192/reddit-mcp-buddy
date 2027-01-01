@@ -114,6 +114,15 @@
       "relatedTerms": []
     }
   },
+  "readOnly": [
+    "browse_subreddit",
+    "search_reddit",
+    "get_post_details",
+    "get_post_images",
+    "user_analysis",
+    "find_subreddits",
+    "reddit_explain"
+  ],
   "tools": [
     {
       "name": "browse_subreddit",

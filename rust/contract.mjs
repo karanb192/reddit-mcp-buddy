@@ -32,6 +32,10 @@ try {
       metadata.posting = instructions.slice(instructions.indexOf('POSTING'));
     } else {
       metadata.instructions[mode] = instructions;
+      const names = (await handlers['tools/list']()).tools.map(t => t.name);
+      for (const name of ['create_post', 'add_comment', 'subreddit_rules']) assert(!names.includes(name));
+      metadata.readOnly ??= names;
+      assert.deepEqual(names, metadata.readOnly);
     }
     await client.close();
     await server.close();
