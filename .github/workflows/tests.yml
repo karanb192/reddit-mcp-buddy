@@ -71,7 +71,8 @@ jobs:
       - run: node --import tsx rust/contract.mjs
       - run: cargo fmt --manifest-path rust/Cargo.toml --check
       - run: cargo build --manifest-path rust/Cargo.toml --locked
-      - run: cargo test --manifest-path rust/Cargo.toml --locked
+      - run: rustup component add llvm-tools-preview
+      - run: bash rust/coverage.sh
       - run: node rust/smoke.mjs
 
   unit-tests:

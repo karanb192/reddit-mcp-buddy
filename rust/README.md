@@ -20,7 +20,7 @@ Use [existing approved credentials](../README.md#authentication) and the same [e
 - This is an experimental source build. It reports the repository's MCP version. It has only been tested with offline fixtures and local MCP clients.
 - The [tool definitions](contract.json) match TypeScript. Error and advisory wording can differ. [Title checks](src/write.rs) warn when the Rust regex engine cannot evaluate a moderator pattern. Successful writes clear the whole cache.
 - The [owner lock](../README.md#nsfw-content) also withholds rules and post preflight when the community has no safe mark. [Image downloads](src/images.rs) reject user information and nonstandard ports. [Comment targets](src/posts.rs) reject ambiguous paths.
-- The [provider interface](src/provider.rs) describes reads, images and submissions. Providers supply Reddit content fields, flat listing arrays and nested comment arrays. The [Reddit adapter](src/api/reddit.rs) translates endpoints, forms and response envelopes. The [test double](src/tests.rs) implements that interface without any HTTP client. Only Reddit's own API is available in the binary. Its [access restrictions](../README.md#who-can-use-this-server) still apply.
+- The [provider interface](src/provider.rs) describes records, identity checks, individual image requests and typed submissions. The server checks write eligibility, meters each image request, validates redirect targets and identifies the format from the bytes. Providers supply Reddit content fields, flat listing arrays and nested comment arrays. The [Reddit adapter](src/api/reddit.rs) translates endpoints, forms and response envelopes. The [test double](src/tests.rs) implements that interface without any HTTP client. Only Reddit's own API is available in the binary. Its [access restrictions](../README.md#who-can-use-this-server) still apply.
 
 ## Verify locally
 
@@ -33,5 +33,7 @@ cargo build --locked --manifest-path rust/Cargo.toml
 cargo test --locked --manifest-path rust/Cargo.toml
 node rust/smoke.mjs
 ```
+
+CI runs the tests with [coverage instrumentation](coverage.sh) and requires every line, function and region in the write module to run. To reproduce it with rustup and jq, run `rustup component add llvm-tools-preview` followed by `bash rust/coverage.sh`.
 
 When the TypeScript contract changes, review the output of `node --import tsx rust/contract.mjs --print` before updating the snapshot and Rust handlers together.
