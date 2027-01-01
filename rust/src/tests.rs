@@ -425,7 +425,7 @@ async fn fixture() -> Service<Fixture> {
     svc
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn substituted_provider_cannot_bypass_write_or_image_checks() {
     let mut svc = service(Fixture::default());
     for (stdio, requested) in [(false, true), (true, false)] {
@@ -577,6 +577,11 @@ async fn thread_urls_tree_and_full_text_links() {
 }
 #[test]
 fn link_cuts_and_input_limits() {
+    let cases: Vec<(String, Vec<String>)> =
+        serde_json::from_str(include_str!("../links.json")).unwrap();
+    for (input, expected) in cases {
+        assert_eq!(links::extract(&input), expected, "{input}");
+    }
     for (input, expect) in [
         (
             "[https://a.com](https://b.com)",

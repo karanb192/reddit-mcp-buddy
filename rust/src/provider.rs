@@ -4,7 +4,7 @@ use crate::*;
 ///
 /// Browse, Search and post History return arrays of posts. Fields are id, title, author,
 /// score, upvote_ratio, num_comments, created_utc, url, subreddit, is_video, link_flair_text,
-/// selftext, stickied, distinguished, over_18 and permalink. Info returns one post, including
+/// selftext, is_self, locked, stickied, distinguished, over_18 and permalink. Info returns one post, including
 /// removed_by_category. Share returns the resolved URL. Thread returns {post, comments}.
 /// Image fields on posts are post_hint, is_gallery, gallery_data.items (media_id, caption),
 /// media_metadata (e, status, s, p with u/x/y), preview.images (source and resolutions

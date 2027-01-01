@@ -72,7 +72,7 @@ impl Gate {
             return Err(format!(
                 "Write not allowed: minimum interval between writes is {}s. Wait about {}s.",
                 self.interval,
-                self.interval - last.elapsed().as_secs()
+                self.interval.saturating_sub(last.elapsed().as_secs())
             ));
         }
         if self.times[i].len() >= self.caps[i] {
@@ -80,7 +80,7 @@ impl Gate {
                 "Write cap reached: {} {}s per hour. Wait about {}s.",
                 self.caps[i],
                 ["post", "comment"][i],
-                3600 - self.times[i][0].elapsed().as_secs()
+                3600u64.saturating_sub(self.times[i][0].elapsed().as_secs())
             ));
         }
         Ok(())
@@ -357,6 +357,17 @@ impl<P: Provider> Service<P> {
         let at = Instant::now();
         self.gate.times[i].push(at);
         self.gate.last = Some(at);
+        let action = ["post", "comment"][i];
+        let location = if post {
+            format!(" to r/{sub}")
+        } else {
+            String::new()
+        };
+        eprintln!(
+            "WRITE: {action}{location} as u/{actor} ({}/{} {action}s this hour)",
+            self.gate.times[i].len(),
+            self.gate.caps[i]
+        );
         result["acting_user"] = json!(actor);
         if post {
             result["kind"] = json!(kind)

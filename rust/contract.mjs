@@ -10,11 +10,14 @@ try {
   for (const key of Object.keys(process.env)) if (key.startsWith('REDDIT_')) delete process.env[key];
   globalThis.fetch = () => { throw new Error('Offline test'); };
   const { createMCPServer } = await import('../src/mcp-server.ts');
-  const { RedditTools } = await import('../src/tools/index.ts');
+  const { RedditTools, extractUrls } = await import('../src/tools/index.ts');
   const { LOGGED_OUT_ENDED_MESSAGE } = await import('../src/services/reddit-api.ts');
   const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const tools = new RedditTools({});
+  for (const [input, expected] of JSON.parse(readFileSync(new URL('./links.json', import.meta.url)))) {
+    assert.deepEqual(extractUrls(input), expected, input);
+  }
   const metadata = { access: LOGGED_OUT_ENDED_MESSAGE, instructions: {}, terms: {} };
   for (const mode of ['ask', 'never', 'always', 'write']) {
     const write = mode === 'write';

@@ -68,7 +68,7 @@ fn trim(mut t: &str) -> &str {
 pub fn extract(body: &str) -> Vec<String> {
     let body = body.replace("\r\n", "\n").replace('\r', "\n");
     let mut urls = vec![];
-    for run in re!(r"https?://\S+").find_iter(&body) {
+    for run in re!(r"https?://(?:[^\s\u{feff}]|\u{85})+").find_iter(&body) {
         let mut next = Some((run.start(), false));
         while let Some((at, chained)) = next.take() {
             let before = &body[..at];
@@ -81,7 +81,9 @@ pub fn extract(body: &str) -> Vec<String> {
                 None
             };
             if let Some(m) = wrap {
-                if re!(r#"^[\p{Pe}\p{Pf}?!.,;:'"…]*$"#).is_match(&url[m.end()..]) {
+                if re!(r#"^[\p{Pe}\p{Pf}\p{Terminal_Punctuation}\p{Quotation_Mark}…]*$"#)
+                    .is_match(&url[m.end()..])
+                {
                     url = &url[..m.start()]
                 }
             } else if destination(before) {

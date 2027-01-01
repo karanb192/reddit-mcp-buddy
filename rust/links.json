@@ -1,0 +1,9 @@
+[
+  ["见 `https://docs.example/guide`。", ["https://docs.example/guide"]],
+  ["देखें `https://docs.example/guide`।", ["https://docs.example/guide"]],
+  ["هل `https://docs.example/guide`؟", ["https://docs.example/guide"]],
+  ["`https://docs.example/guide`«", ["https://docs.example/guide"]],
+  ["`https://docs.example/guide`#x", ["https://docs.example/guide`#x"]],
+  ["https://a.example/\uFEFFhttps://b.example/", ["https://a.example/", "https://b.example/"]],
+  ["https://a.example/\u0085x", ["https://a.example/\u0085x"]]
+]

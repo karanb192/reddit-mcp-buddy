@@ -176,7 +176,11 @@ impl Mode {
             "" | "ask" => Self::Ask,
             "always" => Self::Always,
             v if v.starts_with("\u{24}{") => Self::Ask,
-            _ => Self::Never,
+            "never" => Self::Never,
+            _ => {
+                eprintln!("Invalid REDDIT_BUDDY_NSFW setting. Hiding NSFW and unmarked content.");
+                Self::Never
+            }
         }
     }
     pub fn include(self, a: &V) -> bool {
