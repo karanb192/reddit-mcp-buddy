@@ -56,7 +56,7 @@ fn call(name: &str, a: V) -> V {
     json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":name,"arguments":a}})
 }
 async fn run<P: Provider>(svc: &mut Service<P>, name: &str, a: V) -> Res<V> {
-    svc.call(name, &a, true, None::<&mut rpc::Session>)
+    svc.call(name, &a, true, None::<&mut Answer>)
         .await
         .map(|x| x.0)
 }
@@ -293,6 +293,9 @@ async fn image_redirects_are_counted_and_token_free() {
 struct Fixture {
     thread: V,
     about: V,
+    verification: Option<Res<V>>,
+    publish_error: bool,
+    read_only: bool,
     requirements: V,
     writes: Vec<V>,
     images: Vec<String>,
@@ -306,14 +309,17 @@ impl Provider for Fixture {
         100
     }
     fn writer(&self) -> Option<&str> {
-        Some("tester")
+        (!self.read_only).then_some("tester")
     }
     async fn read(&mut self, r: Read<'_>) -> Res<Page> {
         self.reads += 1;
         let posts = json!([{"id":"aa","over_18":false,"author":"ok","subreddit":"rust","score":2},{"title":"hidden","over_18":true},{"title":"unmarked"}]);
         let data = match r {
             Read::Thread { .. } => self.thread.clone(),
-            Read::Info(_) => json!({"subreddit":"rust"}),
+            Read::Info(_) => self
+                .verification
+                .clone()
+                .unwrap_or_else(|| Ok(json!({"subreddit":"rust"})))?,
             Read::Share { .. } => json!("https://www.reddit.com/r/rust/comments/aa"),
             Read::Find { .. } => {
                 json!([{"display_name":"large","subscribers":9000,"over18":false},{"display_name":"small","subscribers":2,"over18":false},{"display_name":"secret","subscribers":12}])
@@ -335,6 +341,9 @@ impl Provider for Fixture {
         Ok(Page::new(data))
     }
     async fn publish(&mut self, submission: Submission<'_>) -> Res<V> {
+        if self.publish_error {
+            return Err("rejected".into());
+        }
         match submission {
             Submission::Post(a) => {
                 self.writes.push(a.clone());
@@ -573,7 +582,10 @@ async fn crossposts_links_and_image_limits() {
 struct Answer(bool);
 impl write::Confirm for Answer {
     async fn ask(&mut self, message: String) -> Res<bool> {
-        assert!(message.contains("tester"));
+        assert!(message.to_lowercase().contains("u/tester"));
+        if message.contains("broken channel") {
+            return Err("disconnected".into());
+        }
         Ok(self.0)
     }
 }
@@ -736,4 +748,192 @@ async fn rules_flairs_preflight_and_caps() {
     a["title"] = json!("Another");
     assert!(run(&mut svc, name, a).await.unwrap_err().contains("cap"));
     assert_eq!(svc.provider.writes.len(), 1)
+}
+#[tokio::test(start_paused = true)]
+async fn partial_rules_and_unavailable_capabilities() {
+    let mut svc = service(enabled().await);
+    svc.provider.no_cache = true;
+    let args = json!({"subreddit":"rust"});
+    let name = "subreddit_rules";
+    svc.provider.mock.code(403);
+    assert_eq!(
+        run(&mut svc, name, args.clone()).await.unwrap_err(),
+        INACCESSIBLE
+    );
+    svc.provider.mock.code(500);
+    assert_eq!(
+        run(&mut svc, name, args.clone()).await.unwrap_err(),
+        contract::NEVER
+    );
+    svc.provider.mock.json(json!({"data":{"over18":true}}));
+    assert_eq!(
+        run(&mut svc, name, args.clone()).await.unwrap_err(),
+        contract::NEVER
+    );
+    svc.mode = Mode::Ask;
+    for _ in 0..4 {
+        svc.provider.mock.code(500)
+    }
+    let partial = run(&mut svc, name, args.clone()).await.unwrap();
+    for k in [
+        "capabilities_note",
+        "rules_note",
+        "flairs_note",
+        "requirements_note",
+    ] {
+        assert!(partial[k].is_string())
+    }
+    for count in [0, 21] {
+        svc.provider
+            .mock
+            .json(json!({"data":{"over18":false,"submit_text":"x".repeat(550)}}));
+        svc.provider.mock.json(json!({"rules":[]}));
+        svc.provider.mock.json(json!({"blank":" ","body_restriction_policy":"none","other":null,"items":[],"useful":true}));
+        svc.provider
+            .mock
+            .json(json!(vec![json!({"id":"one"}); count]));
+        let data = run(&mut svc, name, args.clone()).await.unwrap();
+        assert_eq!(data["posting_requirements"], json!({"useful":true}));
+        assert!(s(&data["capabilities"]["submit_text"]).ends_with('…'));
+        assert!(data["flairs_note"].is_string() && data["rules_note"].is_string());
+        assert_eq!(arr(&data["flairs"]).len(), count.min(20));
+    }
+    let input = json!({"subreddit":"rust","title":"Example","validate_only":true});
+    svc.provider.mock.code(500);
+    svc.provider.mock.code(404);
+    assert_eq!(
+        arr(&run(&mut svc, "create_post", input).await.unwrap()["not_checked"]).len(),
+        5
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unsupported_content_and_moderation_patterns() {
+    let mut svc = fixture();
+    let name = "create_post";
+    let input =
+        json!({"subreddit":"rust","title":"Test","validate_only":true,"body_markdown":"body"});
+    for (field, value) in [
+        ("media", json!([])),
+        ("poster_path", json!("video")),
+        ("link_url", json!("https://example.org")),
+    ] {
+        let mut a = input.clone();
+        a[field] = value;
+        assert!(run(&mut svc, name, a).await.is_err())
+    }
+    svc.provider.requirements = json!({"body_restriction_policy":"notAllowed"});
+    assert!(run(&mut svc, name, input.clone()).await.is_err());
+    svc.provider.about["restrict_posting"] = json!(true);
+    let mut patterns = vec![String::from("^test"); 11];
+    patterns[0] = "a".repeat(1001);
+    patterns[1] = "(".into();
+    svc.provider.requirements = json!({"title_regexes":patterns});
+    let validation = run(&mut svc, name, input).await.unwrap();
+    assert_eq!(arr(&validation["warnings"]).len(), 4);
+    assert!(svc.provider.writes.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn post_verification_does_not_resubmit() {
+    for status in ["filtered", "unverified"] {
+        let mut svc = service(enabled().await);
+        let a = json!({"subreddit":"rust","title":"Test","body_markdown":"demo"});
+        svc.provider.mock.json(json!({"data":{"over18":false}}));
+        svc.provider.mock.json(json!({}));
+        svc.provider
+            .mock
+            .json(json!({"json":{"data":{"id":"abc","url":"https://redd.it/abc"},"errors":[]}}));
+        if status == "filtered" {
+            svc.provider.mock.json(json!({"data":{"children":[]}}))
+        } else {
+            svc.provider.mock.code(500)
+        }
+        let (result, _) = svc
+            .call("create_post", &a, true, Some(&mut Answer(true)))
+            .await
+            .unwrap();
+        assert_eq!(result["status"], status);
+        assert_eq!(result["post_id"], "abc");
+        assert_eq!(form(&svc.provider.mock.requests[4])["text"], "demo");
+        assert_eq!(svc.provider.mock.requests[5].url().path(), "/api/info.json");
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn incomplete_provider_responses() {
+    let mut svc = fixture();
+    let a = json!({"subreddit":"rust","title":"Example","validate_only":true});
+    svc.mode = Mode::Ask;
+    svc.provider.about = V::Null;
+    svc.provider.requirements = V::Null;
+    let result = run(&mut svc, "create_post", a.clone()).await.unwrap();
+    assert_eq!(arr(&result["not_checked"]).len(), 5);
+    for (response, status) in [
+        (Ok(json!({"removed_by_category":"moderator"})), "filtered"),
+        (Err("timeout".into()), "unverified"),
+    ] {
+        let mut svc = fixture();
+        svc.provider.verification = Some(response);
+        let input = json!({"subreddit":"rust","title":"Example"});
+        let result = svc
+            .call("create_post", &input, true, Some(&mut Answer(true)))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(result["status"], status);
+        assert_eq!(svc.provider.writes.len(), 1)
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn provider_and_confirmation_errors_do_not_commit() {
+    let mut svc = fixture();
+    let mut a = json!({"subreddit":"rust","title":"Title"});
+    svc.provider.read_only = true;
+    assert!(svc.write(true, &a, Some(&mut Answer(true))).await.is_err());
+    svc.provider.read_only = false;
+    svc.provider.about = json!({"over18":true});
+    assert!(svc.write(true, &a, Some(&mut Answer(true))).await.is_err());
+    svc.provider.about = json!({"over18":false});
+    for url in ["invalid", "mailto:address@example.org"] {
+        a["link_url"] = json!(url);
+        assert!(svc.write(true, &a, Some(&mut Answer(true))).await.is_err());
+    }
+    let comment = json!({"post_id":"aa","text":"broken channel"});
+    assert!(
+        svc.write(false, &comment, Some(&mut Answer(true)))
+            .await
+            .is_err()
+    );
+    let a = json!({"post_id":"aa","text":"example"});
+    svc.provider.publish_error = true;
+    assert!(svc.write(false, &a, Some(&mut Answer(true))).await.is_err());
+    assert!(svc.provider.writes.is_empty());
+    svc.provider.publish_error = false;
+    svc.write(false, &a, Some(&mut Answer(true))).await.unwrap();
+    assert_eq!(svc.provider.writes.len(), 1);
+}
+
+#[tokio::test]
+async fn adapter_rules_and_flair_selector() {
+    let mut svc = service(enabled().await);
+    svc.provider.mock.json(json!({"data":{"over18":false}}));
+    svc.provider
+        .mock
+        .json(json!({"rules":[{"short_name":"be civil","kind":"all","description":"Be kind"}]}));
+    svc.provider
+        .mock
+        .json(json!({"title_text_min_length":2,"body_restriction_policy":"required"}));
+    svc.provider.mock.code(403);
+    svc.provider
+        .mock
+        .json(json!({"choices":[{"flair_template_id":"selected","flair_text":"Example"}]}));
+    let data = run(&mut svc, "subreddit_rules", json!({"subreddit":"rust"}))
+        .await
+        .unwrap();
+    assert_eq!(data["flairs"][0]["id"], "selected");
+    assert_eq!(data["rules"][0]["description"], "Be kind");
+    assert_eq!(
+        data["posting_requirements"]["body_restriction_policy"],
+        "required"
+    );
 }
