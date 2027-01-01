@@ -324,7 +324,20 @@ impl<P: Provider> Http<P> {
         response
     }
     async fn post(&self, req: Request<Body>) -> Response {
-        let headers = req.headers();
+        let (parts, body) = req.into_parts();
+        let bytes = match timeout(Duration::from_secs(30), to_bytes(body, MAX)).await {
+            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Ok(Ok(bytes)) => bytes,
+        };
+        let Ok(r) = serde_json::from_slice::<V>(&bytes) else {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(error(&V::Null, -32700, "Parse error")),
+            )
+                .into_response();
+        };
+        let headers = &parts.headers;
         let get = |key: &str| headers.get(key).and_then(|h| h.to_str().ok()).unwrap_or("");
         let accept = get("accept").to_ascii_lowercase();
         if !accept.contains("application/json") || !accept.contains("text/event-stream") {
@@ -343,18 +356,6 @@ impl<P: Provider> Http<P> {
         if !version.is_empty() && !VERSIONS.contains(&version) {
             return StatusCode::BAD_REQUEST.into_response();
         }
-        let bytes = match timeout(Duration::from_secs(30), to_bytes(req.into_body(), MAX)).await {
-            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
-            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-            Ok(Ok(bytes)) => bytes,
-        };
-        let Ok(r) = serde_json::from_slice::<V>(&bytes) else {
-            return (
-                StatusCode::BAD_REQUEST,
-                axum::Json(error(&V::Null, -32700, "Parse error")),
-            )
-                .into_response();
-        };
         let reply = self
             .shared
             .lock()

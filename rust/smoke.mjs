@@ -55,12 +55,16 @@ try {
     if (await fetch(new URL('/health', url)).then(r => r.ok, () => false)) break;
     await delay(20);
   }
-  const status = headers => new Promise((resolve, reject) => {
+  const status = (headers, body = '{}') => new Promise((resolve, reject) => {
     request(url, { method: 'POST', headers }, res => {
       res.resume();
       resolve(res.statusCode);
-    }).on('error', reject).end('{}');
+    }).on('error', reject).end(body);
   });
+  for (const body of ['', 'invalid']) {
+    assert.equal(await status({ 'Content-Type': 'application/json' }, body), 400);
+  }
+  assert.equal(await status({ 'Content-Type': 'application/json' }), 406);
   assert.equal(await status({ Host: 'untrusted.example' }), 403);
   assert.equal(await status({ Origin: 'https://untrusted.example' }), 403);
   assert.equal((await fetch(url)).status, 405);
