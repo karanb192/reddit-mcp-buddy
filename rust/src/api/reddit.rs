@@ -28,8 +28,24 @@ impl Provider for Api {
     fn limit(&self) -> usize {
         self.limit
     }
-    fn writer(&self) -> Option<&str> {
-        self.acting.as_deref()
+    fn env_user(&self) -> Option<&str> {
+        (self.auth.from_env && self.auth.user()).then(|| s(&self.auth.config["username"]))
+    }
+    async fn identity(&mut self) -> Res<String> {
+        self.probed = false;
+        let me = self.get("/api/v1/me", &[], 0).await?;
+        let name = s(&me["name"]);
+        self.probed = !name.is_empty()
+            && self
+                .env_user()
+                .is_some_and(|expected| expected.is_empty() || name.eq_ignore_ascii_case(expected));
+        Ok(name.to_owned())
+    }
+    fn scopes(&self) -> &str {
+        s(&self.auth.config["scope"])
+    }
+    fn charge(&mut self) -> Res<()> {
+        Api::charge(self)
     }
 
     async fn read(&mut self, request: Read<'_>) -> Res<Page> {
@@ -223,75 +239,61 @@ impl Provider for Api {
         Ok(Page::new(records(&raw, "")))
     }
 
-    async fn image(&mut self, url: &str, budget: usize) -> Image {
+    async fn image_step(&mut self, url: &str, budget: usize) -> Result<ImageStep, ImageError> {
         self.require().map_err(Other)?;
-        let mut current = url.to_owned();
-        for _ in 0..=3 {
-            if !images::allowed(&current) {
-                return Err(Other("not a Reddit image host".into()));
-            }
-            self.charge().map_err(Limited)?;
-            let mut r = self
-                .send(self.client.get(&current).header("Accept", "image/*"))
-                .await
-                .map_err(Other)?;
-            if r.status().is_redirection() {
-                current = redirect(&r).map_err(Other)?.into();
-                continue;
-            }
-            if r.status() == 429 {
-                return Err(Limited("Image host rate limit (HTTP 429)".into()));
-            }
-            if !r.status().is_success() {
-                return Err(Other(format!("HTTP {}", r.status().as_u16())));
-            }
-            if let Some(size) = r.content_length()
-                && size > budget as u64
-            {
-                return Err(Large(Some(size)));
-            }
-            let mut bytes = Vec::new();
-            while let Some(chunk) = r
-                .chunk()
-                .await
-                .map_err(|_| Other("Image download failed".into()))?
-            {
-                if bytes.len() + chunk.len() > budget {
-                    return Err(Large(None));
-                }
-                bytes.extend_from_slice(&chunk)
-            }
-            let kind = match bytes.as_slice() {
-                [137, 80, 78, 71, 13, 10, 26, 10, ..] => "image/png",
-                [255, 216, 255, ..] => "image/jpeg",
-                b if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") => "image/gif",
-                b if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") => "image/webp",
-                _ => return Err(Other("not a PNG, JPEG, GIF or WebP image".into())),
-            };
-            return Ok((bytes, kind));
+        let mut r = self
+            .send(self.client.get(url).header("Accept", "image/*"))
+            .await
+            .map_err(Other)?;
+        if r.status().is_redirection() {
+            return Ok(ImageStep::Redirect(redirect(&r).map_err(Other)?.into()));
         }
-        Err(Other("too many redirects".into()))
+        if r.status() == 429 {
+            return Err(Limited("Image host rate limit (HTTP 429)".into()));
+        }
+        if !r.status().is_success() {
+            return Err(Other(format!("HTTP {}", r.status().as_u16())));
+        }
+        if let Some(size) = r.content_length()
+            && size > budget as u64
+        {
+            return Err(Large(Some(size)));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = r
+            .chunk()
+            .await
+            .map_err(|_| Other("Image download failed".into()))?
+        {
+            if bytes.len() + chunk.len() > budget {
+                return Err(Large(None));
+            }
+            bytes.extend_from_slice(&chunk)
+        }
+
+        Ok(ImageStep::Bytes(bytes))
     }
 
     async fn publish(&mut self, submission: Submission<'_>) -> Res<V> {
         let uncertain = "Unexpected write response. Check the account before retrying.";
         let result = match submission {
             Submission::Post(a) => {
-                let mut form = select(a, "title flair_id flair_text resubmit nsfw spoiler");
-                form["api_type"] = json!("json");
-                form["sr"] = a["subreddit"].clone();
-                form["kind"] = json!(if a["link_url"].is_string() {
-                    "link"
-                } else {
-                    "self"
-                });
-                form["sendreplies"] = a["send_replies"].clone();
-                if let Some(v) = a.get("body_markdown") {
-                    form["text"] = v.clone()
+                let mut form = json!({"api_type":"json","sr":a.subreddit,"title":a.title,
+                    "resubmit":a.resubmit, "sendreplies":a.send_replies, "flair_id":a.flair_id,
+                    "flair_text":a.flair_text, "nsfw":a.nsfw, "spoiler":a.spoiler});
+                match a.content {
+                    Content::Link(url) => {
+                        form["kind"] = json!("link");
+                        form["url"] = json!(url);
+                    }
+                    Content::Text(text) => {
+                        form["kind"] = json!("self");
+                        form["text"] = json!(text);
+                    }
                 }
-                if let Some(v) = a.get("link_url") {
-                    form["url"] = v.clone()
-                }
+                form.as_object_mut()
+                    .unwrap()
+                    .retain(|_, value| !value.is_null());
                 let body = self.submit("/api/submit", &form).await?;
                 let data = &body["json"]["data"];
                 let id = data["id"]

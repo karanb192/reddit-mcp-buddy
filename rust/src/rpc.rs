@@ -111,7 +111,7 @@ impl<P: Provider> Service<P> {
         let limit = self.provider.limit();
         let mut instructions = s(&CONTRACT["instructions"][mode])
             .replace("60 requests/minute", &format!("{limit} requests/minute"));
-        if limit == 10 {
+        if self.provider.require().is_err() {
             instructions = instructions.replace("TTL: 5 minutes", "TTL: 15 minutes")
         }
         if let Some(user) = writer {
@@ -128,7 +128,7 @@ impl<P: Provider> Service<P> {
         write: bool,
         confirm: Option<&mut impl write::Confirm>,
     ) -> Res<(V, Vec<V>)> {
-        let a = contract::parse(name, input, write && self.provider.writer().is_some())?;
+        let a = contract::parse(name, input, write && self.writer().is_some())?;
         if name == "reddit_explain" {
             let terms = &CONTRACT["terms"];
             let term = s(&a["term"]).to_lowercase();
@@ -166,7 +166,7 @@ impl<P: Provider> Service<P> {
         }
         r.get("id")?;
         let writer = if session.channel.is_some() {
-            self.provider.writer()
+            self.writer()
         } else {
             None
         };

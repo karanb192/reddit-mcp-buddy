@@ -1,4 +1,5 @@
 use crate::*;
+use ImageError::{Large, Limited, Other};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::HashSet;
 
@@ -238,7 +239,7 @@ impl<P: Provider> Service<P> {
                     break;
                 }
                 attempts -= 1;
-                match self.provider.image(&r.url, budget).await {
+                match self.image(&r.url, budget).await {
                     Ok((bytes, mime)) => {
                         if bytes.len() > budget {
                             return Err("Image exceeds remaining budget".into());
@@ -318,5 +319,34 @@ impl<P: Provider> Service<P> {
             summary["skipped_more"] = json!(collection.count - 20)
         }
         Ok((summary, blocks))
+    }
+}
+impl<P: Provider> Service<P> {
+    pub async fn image(&mut self, url: &str, budget: usize) -> Image {
+        self.provider.require().map_err(Other)?;
+        let mut current = url.to_owned();
+        for _ in 0..=3 {
+            if !allowed(&current) {
+                return Err(Other("not a Reddit image host".into()));
+            }
+            self.provider.charge().map_err(Limited)?;
+            let bytes = match self.provider.image_step(&current, budget).await? {
+                ImageStep::Redirect(next) => {
+                    current = next;
+                    continue;
+                }
+                ImageStep::Bytes(bytes) if bytes.len() <= budget => bytes,
+                ImageStep::Bytes(_) => return Err(Large(None)),
+            };
+            let kind = match bytes.as_slice() {
+                [137, 80, 78, 71, 13, 10, 26, 10, ..] => "image/png",
+                [255, 216, 255, ..] => "image/jpeg",
+                b if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") => "image/gif",
+                b if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") => "image/webp",
+                _ => return Err(Other("not a PNG, JPEG, GIF or WebP image".into())),
+            };
+            return Ok((bytes, kind));
+        }
+        Err(Other("too many redirects".into()))
     }
 }

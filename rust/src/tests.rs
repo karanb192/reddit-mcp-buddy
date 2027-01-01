@@ -46,11 +46,7 @@ fn form(r: &reqwest::Request) -> V {
     values
 }
 fn service<P: Provider>(provider: P) -> Service<P> {
-    Service {
-        provider,
-        mode: Mode::Never,
-        gate: Default::default(),
-    }
+    Service::new(provider, Mode::Never, Default::default())
 }
 fn call(name: &str, a: V) -> V {
     json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":name,"arguments":a}})
@@ -70,13 +66,15 @@ async fn disposable_auth_file_and_env_precedence() {
     let data = json!({"clientId":"local","clientSecret":"local-secret","username":"tester","password":"fake-password"});
     std::fs::write(&path, data.to_string()).unwrap();
     let load = |v: V| Auth::load(|k| s(&v[k]).to_owned(), dir.path());
-    let mut file = Api::new(
+    let file = Api::new(
         load(json!({"REDDIT_CLIENT_ID":"$UNRESOLVED"})).unwrap(),
         false,
     )
     .unwrap();
-    file.enable(true, true).await;
-    assert!(file.writer().is_none());
+    let mut svc = service(file);
+    svc.enable(true, true).await;
+    assert!(svc.writer().is_none());
+    let mut file = svc.provider;
     file.mock.json(token("*"));
     file.mock.json(json!({"data":{}}));
     file.read(Read::User("tester")).await.unwrap();
@@ -84,8 +82,10 @@ async fn disposable_auth_file_and_env_precedence() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), data.to_string());
     let auth = load(json!({"REDDIT_CLIENT_ID":"x","REDDIT_CLIENT_SECRET":"y"})).unwrap();
     assert!(auth.from_env && !auth.user());
-    let mut app = Api::new(auth, false).unwrap();
-    app.enable(true, true).await;
+    let mut svc = service(Api::new(auth, false).unwrap());
+    svc.enable(true, true).await;
+    assert!(svc.writer().is_none());
+    let mut app = svc.provider;
     assert_eq!(app.limit, 60);
     app.mock.json(token("*"));
     app.mock.json(json!({}));
@@ -117,7 +117,7 @@ async fn no_credentials_fail_before_every_read() {
             contract::CONTRACT["access"]
         )
     }
-    assert!(svc.provider.image("https://i.redd.it/a", 1).await.is_err());
+    assert!(svc.image("https://i.redd.it/a", 1).await.is_err());
     assert!(svc.provider.mock.requests.is_empty());
     assert_eq!(
         run(&mut svc, "reddit_explain", json!({"term":"aMa"}))
@@ -175,10 +175,10 @@ async fn token_refresh_cache_and_window() {
     }
 }
 
-async fn enabled() -> Api {
-    let mut api = adapter();
-    api.mock.json(token("identity read flair submit"));
-    api.mock.json(json!({"name":"Tester"}));
+async fn enabled() -> Service<Api> {
+    let mut api = service(adapter());
+    api.provider.mock.json(token("identity read flair submit"));
+    api.provider.mock.json(json!({"name":"Tester"}));
     api.enable(true, true).await;
     assert_eq!(api.writer(), Some("Tester"));
     api
@@ -186,22 +186,22 @@ async fn enabled() -> Api {
 #[tokio::test]
 async fn startup_requires_stdio_opt_in_identity_and_scopes() {
     for (stdio, opt) in [(false, true), (true, false)] {
-        let mut api = adapter();
+        let mut api = service(adapter());
         api.enable(stdio, opt).await;
         assert!(api.writer().is_none());
     }
     for (identity, scope) in [("tester", "read identity flair"), ("other", "*"), ("", "*")] {
-        let mut api = adapter();
-        api.mock.json(token(scope));
-        api.mock.json(json!({"name":identity}));
+        let mut api = service(adapter());
+        api.provider.mock.json(token(scope));
+        api.provider.mock.json(json!({"name":identity}));
         api.enable(true, true).await;
         assert!(api.writer().is_none());
     }
-    let mut api = adapter();
-    api.mock.json(json!({"error":"fake-secret"}));
+    let mut api = service(adapter());
+    api.provider.mock.json(json!({"error":"fake-secret"}));
     api.enable(true, true).await;
     assert!(api.writer().is_none());
-    let mut svc = service(enabled().await);
+    let mut svc = enabled().await;
     let mut http = rpc::Session::default();
     let list = svc
         .rpc(
@@ -218,12 +218,23 @@ async fn startup_requires_stdio_opt_in_identity_and_scopes() {
 }
 #[tokio::test]
 async fn posts_use_correct_forms_and_never_retry() {
-    let mut api = enabled().await;
+    let mut api = enabled().await.provider;
     api.mock
         .json(json!({"json":{"errors":[],"data":{"id":"t3_abc","url":"https://redd.it/abc"}}}));
-    let args = json!({"title":"X","subreddit":"news","link_url":"https://example.org","nsfw":true,"send_replies":false,"resubmit":false});
     assert_eq!(
-        api.publish(Submission::Post(&args)).await.unwrap()["post_id"],
+        api.publish(Submission::Post(Post {
+            title: "X",
+            subreddit: "news",
+            content: Content::Link("https://example.org"),
+            nsfw: Some(true),
+            send_replies: false,
+            resubmit: false,
+            flair_id: None,
+            flair_text: None,
+            spoiler: None
+        }))
+        .await
+        .unwrap()["post_id"],
         "abc"
     );
     let r = &api.mock.requests[2];
@@ -253,7 +264,7 @@ async fn posts_use_correct_forms_and_never_retry() {
 
 #[tokio::test]
 async fn image_redirects_are_counted_and_token_free() {
-    let mut api = adapter();
+    let mut api = service(adapter());
     for url in [
         "http://i.redd.it/x",
         "https://i.redd.it.example.com/x",
@@ -263,26 +274,33 @@ async fn image_redirects_are_counted_and_token_free() {
         assert!(api.image(url, 20).await.is_err())
     }
     let url = "https://i.redd.it/p.png";
-    api.mock
+    api.provider
+        .mock
         .replies
         .push_back((302, vec![], vec![("location", "https://example.com/")]));
     assert!(api.image(url, 20).await.is_err());
-    api.mock
-        .replies
-        .push_back((302, vec![], vec![("location", "https://preview.redd.it/x")]));
-    api.mock
+    api.provider.mock.replies.push_back((
+        302,
+        vec![],
+        vec![("location", "https://preview.redd.it/x")],
+    ));
+    api.provider
+        .mock
         .replies
         .push_back((200, b"GIF89a".to_vec(), vec![]));
     assert_eq!(api.image(url, 10).await.unwrap().1, "image/gif");
-    for r in &api.mock.requests {
+    for r in &api.provider.mock.requests {
         assert!(!r.headers().contains_key("authorization"))
     }
-    api.mock.replies.push_back((200, vec![0; 100], vec![]));
+    api.provider
+        .mock
+        .replies
+        .push_back((200, vec![0; 100], vec![]));
     assert!(matches!(
         api.image(url, 10).await,
         Err(ImageError::Large(_))
     ));
-    api.limit = 4;
+    api.provider.limit = 4;
     assert!(matches!(
         api.image(url, 10).await,
         Err(ImageError::Limited(_))
@@ -296,6 +314,7 @@ struct Fixture {
     verification: Option<Res<V>>,
     publish_error: bool,
     read_only: bool,
+    charges: usize,
     requirements: V,
     writes: Vec<V>,
     images: Vec<String>,
@@ -308,8 +327,18 @@ impl Provider for Fixture {
     fn limit(&self) -> usize {
         100
     }
-    fn writer(&self) -> Option<&str> {
+    fn env_user(&self) -> Option<&str> {
         (!self.read_only).then_some("tester")
+    }
+    async fn identity(&mut self) -> Res<String> {
+        Ok("tester".into())
+    }
+    fn scopes(&self) -> &str {
+        "read submit flair identity"
+    }
+    fn charge(&mut self) -> Res<()> {
+        self.charges += 1;
+        Ok(())
     }
     async fn read(&mut self, r: Read<'_>) -> Res<Page> {
         self.reads += 1;
@@ -346,7 +375,8 @@ impl Provider for Fixture {
         }
         match submission {
             Submission::Post(a) => {
-                self.writes.push(a.clone());
+                self.writes
+                    .push(json!([a.subreddit, a.title, a.send_replies]));
                 Ok(json!({"post_id":"abc","url":"https://redd.it/abc"}))
             }
             Submission::Comment { target, text } => {
@@ -355,7 +385,16 @@ impl Provider for Fixture {
             }
         }
     }
-    async fn image(&mut self, url: &str, budget: usize) -> Image {
+    async fn image_step(&mut self, url: &str, budget: usize) -> Result<ImageStep, ImageError> {
+        if url.ends_with("unsafe") {
+            return Ok(ImageStep::Redirect("https://example.com".into()));
+        }
+        if url.ends_with("invalid") {
+            return Ok(ImageStep::Bytes(vec![0; 5]));
+        }
+        if url.ends_with("oversize") {
+            return Ok(ImageStep::Bytes(vec![0; budget + 1]));
+        }
         self.images.push(url.into());
         if url.ends_with("429") {
             return Err(ImageError::Limited("429".into()));
@@ -371,20 +410,59 @@ impl Provider for Fixture {
         if size > budget {
             return Err(ImageError::Large(Some(size as u64)));
         }
-        Ok((vec![1; size], "image/jpeg"))
+        Ok(ImageStep::Bytes(
+            vec![255, 216, 255].into_iter().cycle().take(size).collect(),
+        ))
     }
 }
-fn fixture() -> Service<Fixture> {
-    service(Fixture {
+async fn fixture() -> Service<Fixture> {
+    let mut svc = service(Fixture {
         about: json!({"over18":false,"submission_type":"any"}),
         requirements: json!({}),
         ..Default::default()
-    })
+    });
+    svc.enable(true, true).await;
+    svc
+}
+
+#[tokio::test]
+async fn substituted_provider_cannot_bypass_write_or_image_checks() {
+    let mut svc = service(Fixture::default());
+    for (stdio, requested) in [(false, true), (true, false)] {
+        svc.enable(stdio, requested).await;
+        assert!(
+            run(
+                &mut svc,
+                "create_post",
+                json!({"title":"Example","subreddit":"news"})
+            )
+            .await
+            .is_err()
+        );
+    }
+    assert!(svc.provider.writes.is_empty());
+    assert_eq!(svc.provider.reads, 0);
+    for path in ["unsafe", "invalid", "oversize"] {
+        assert!(
+            svc.image(&format!("https://i.redd.it/{path}"), 10)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(svc.provider.charges, 3);
+    let mut svc = fixture().await;
+    let a = json!({"subreddit":"rust","title":"Example"});
+    assert_eq!(
+        run(&mut svc, "create_post", a.clone()).await.unwrap()["status"],
+        "confirmation_required"
+    );
+    run(&mut svc, "create_post", a).await.unwrap();
+    assert_eq!(svc.provider.writes, vec![json!(["rust", "Example", true])]);
 }
 
 #[tokio::test]
 async fn substitute_provider_through_mcp_and_keep_owner_lock() {
-    let mut svc = fixture();
+    let mut svc = fixture().await;
     for (name, args) in [
         (
             "browse_subreddit",
@@ -453,7 +531,7 @@ async fn substitute_provider_through_mcp_and_keep_owner_lock() {
 }
 #[tokio::test]
 async fn thread_urls_tree_and_full_text_links() {
-    let mut svc = fixture();
+    let mut svc = fixture().await;
     let post = json!({"id":"abc","selftext":"🙂".repeat(110),"over_18":false});
     svc.provider.thread = json!({"post":post,"comments":[{"body":format!("{} [docs](https://example.com/test).","x".repeat(120)),"replies":[{"body":"https://example.com/a,"}]},{"body":"https://example.com/a"}]});
     for url in [
@@ -532,7 +610,7 @@ fn link_cuts_and_input_limits() {
 
 #[tokio::test]
 async fn crossposts_links_and_image_limits() {
-    let mut svc = fixture();
+    let mut svc = fixture().await;
     let name = "get_post_images";
     let args = json!({"post_id":"abc","subreddit":"rust","include_comments":true});
     let mut post = json!({"id":"abc","over_18":false,"selftext":"https://i.redd.it/a","crosspost_parent":"t3_def","url":"https://i.redd.it/post.jpg"});
@@ -592,7 +670,7 @@ impl write::Confirm for Answer {
 
 #[tokio::test(start_paused = true)]
 async fn exact_preview_replay_crosspost_and_interval() {
-    let mut svc = fixture();
+    let mut svc = fixture().await;
     let name = "create_post";
     let mut a =
         json!({"title":"A title","body_markdown":"a  b","subreddit":"rust","validate_only":true});
@@ -640,7 +718,7 @@ async fn exact_preview_replay_crosspost_and_interval() {
 }
 #[tokio::test(start_paused = true)]
 async fn comment_targets_expiry_and_hourly_floor() {
-    let mut svc = fixture();
+    let mut svc = fixture().await;
     svc.gate = write::Gate::configured(|_| "999".into());
     let name = "add_comment";
     for bad in [
@@ -708,7 +786,7 @@ async fn comment_targets_expiry_and_hourly_floor() {
 }
 #[tokio::test(start_paused = true)]
 async fn rules_flairs_preflight_and_caps() {
-    let mut svc = fixture();
+    let mut svc = fixture().await;
     let data = run(&mut svc, "subreddit_rules", json!({"subreddit":"rust"}))
         .await
         .unwrap();
@@ -751,7 +829,7 @@ async fn rules_flairs_preflight_and_caps() {
 }
 #[tokio::test(start_paused = true)]
 async fn partial_rules_and_unavailable_capabilities() {
-    let mut svc = service(enabled().await);
+    let mut svc = enabled().await;
     svc.provider.no_cache = true;
     let args = json!({"subreddit":"rust"});
     let name = "subreddit_rules";
@@ -809,7 +887,7 @@ async fn partial_rules_and_unavailable_capabilities() {
 
 #[tokio::test(start_paused = true)]
 async fn unsupported_content_and_moderation_patterns() {
-    let mut svc = fixture();
+    let mut svc = fixture().await;
     let name = "create_post";
     let input =
         json!({"subreddit":"rust","title":"Test","validate_only":true,"body_markdown":"body"});
@@ -837,7 +915,7 @@ async fn unsupported_content_and_moderation_patterns() {
 #[tokio::test(start_paused = true)]
 async fn post_verification_does_not_resubmit() {
     for status in ["filtered", "unverified"] {
-        let mut svc = service(enabled().await);
+        let mut svc = enabled().await;
         let a = json!({"subreddit":"rust","title":"Test","body_markdown":"demo"});
         svc.provider.mock.json(json!({"data":{"over18":false}}));
         svc.provider.mock.json(json!({}));
@@ -861,7 +939,7 @@ async fn post_verification_does_not_resubmit() {
 }
 #[tokio::test(start_paused = true)]
 async fn incomplete_provider_responses() {
-    let mut svc = fixture();
+    let mut svc = fixture().await;
     let a = json!({"subreddit":"rust","title":"Example","validate_only":true});
     svc.mode = Mode::Ask;
     svc.provider.about = V::Null;
@@ -872,7 +950,7 @@ async fn incomplete_provider_responses() {
         (Ok(json!({"removed_by_category":"moderator"})), "filtered"),
         (Err("timeout".into()), "unverified"),
     ] {
-        let mut svc = fixture();
+        let mut svc = fixture().await;
         svc.provider.verification = Some(response);
         let input = json!({"subreddit":"rust","title":"Example"});
         let result = svc
@@ -886,11 +964,13 @@ async fn incomplete_provider_responses() {
 }
 #[tokio::test(start_paused = true)]
 async fn provider_and_confirmation_errors_do_not_commit() {
-    let mut svc = fixture();
+    let mut svc = fixture().await;
     let mut a = json!({"subreddit":"rust","title":"Title"});
     svc.provider.read_only = true;
+    svc.enable(true, true).await;
     assert!(svc.write(true, &a, Some(&mut Answer(true))).await.is_err());
     svc.provider.read_only = false;
+    svc.enable(true, true).await;
     svc.provider.about = json!({"over18":true});
     assert!(svc.write(true, &a, Some(&mut Answer(true))).await.is_err());
     svc.provider.about = json!({"over18":false});
@@ -915,7 +995,7 @@ async fn provider_and_confirmation_errors_do_not_commit() {
 
 #[tokio::test]
 async fn adapter_rules_and_flair_selector() {
-    let mut svc = service(enabled().await);
+    let mut svc = enabled().await;
     svc.provider.mock.json(json!({"data":{"over18":false}}));
     svc.provider
         .mock
@@ -941,7 +1021,7 @@ async fn adapter_rules_and_flair_selector() {
 async fn stdio_uses_negotiated_form_and_requires_an_explicit_yes() {
     use tokio::io::AsyncReadExt;
     for capability in [json!({}), json!({"form":{}})] {
-        let mut svc = fixture();
+        let mut svc = fixture().await;
         let mut input = String::new();
         let mut send = |v: V| {
             input.push_str(&format!("{v}\n"));

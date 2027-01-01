@@ -68,12 +68,6 @@ impl Auth {
         self.from_env && !s(&c["refreshToken"]).is_empty()
             || !s(&c["username"]).is_empty() && !s(&c["password"]).is_empty()
     }
-    pub fn scopes(&self) -> bool {
-        let scope = s(&self.config["scope"]);
-        ["identity", "read", "submit", "flair"]
-            .iter()
-            .all(|k| scope.split_whitespace().any(|v| v == "*" || v == *k))
-    }
     fn grant(&self) -> V {
         let c = &self.config;
         if self.from_env && !s(&c["refreshToken"]).is_empty() {
@@ -147,7 +141,7 @@ pub struct Api {
     pub client: Client,
     pub limit: usize,
     pub no_cache: bool,
-    pub acting: Option<String>,
+    probed: bool,
     cache: Cache,
     requests: VecDeque<Instant>,
     #[cfg(test)]
@@ -218,7 +212,7 @@ impl Api {
             client,
             limit,
             no_cache,
-            acting: None,
+            probed: false,
             cache: Cache::default(),
             requests: VecDeque::new(),
             #[cfg(test)]
@@ -239,7 +233,7 @@ impl Api {
             return Err(format!(
                 "Rate limit reached ({0}/{0}). Wait {1} seconds.",
                 self.limit,
-                60 - self.requests[0].elapsed().as_secs()
+                60u64.saturating_sub(self.requests[0].elapsed().as_secs())
             ));
         }
         self.requests.push_back(Instant::now());
@@ -297,22 +291,6 @@ impl Api {
         Ok(s(&c["accessToken"]).into())
     }
 
-    pub async fn enable(&mut self, stdio: bool, requested: bool) {
-        if !stdio || !requested || !self.auth.from_env || !self.auth.user() {
-            return;
-        }
-        let Ok(me) = self.get("/api/v1/me", &[], 0).await else {
-            return;
-        };
-        let name = s(&me["name"]);
-        let expected = s(&self.auth.config["username"]);
-        if !name.is_empty()
-            && (expected.is_empty() || name.eq_ignore_ascii_case(expected))
-            && self.auth.scopes()
-        {
-            self.acting = Some(name.to_owned())
-        }
-    }
     pub fn invalidate(&mut self) {
         self.cache = Cache::default()
     }
@@ -391,12 +369,12 @@ impl Api {
     }
 
     pub async fn submit(&mut self, path: &str, form: &V) -> Res<V> {
-        if self.acting.is_none() {
+        if !self.probed {
             return Err("Writes disabled".into());
         }
         self.charge()?;
         let token = self.token().await?;
-        if !self.auth.scopes() {
+        if !provider::write_scopes(self.scopes()) {
             return Err("OAuth write scopes missing".into());
         }
         let req = self

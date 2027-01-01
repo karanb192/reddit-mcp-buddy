@@ -228,7 +228,7 @@ impl<P: Provider> Service<P> {
     }
 
     pub async fn write(&mut self, post: bool, a: &V, confirm: Option<&mut impl Confirm>) -> Res<V> {
-        let actor = self.provider.writer().ok_or("Writes disabled")?.to_owned();
+        let actor = self.writer().ok_or("Writes disabled")?.to_owned();
         let i = usize::from(!post);
         let mut warnings = vec![];
         let sub = s(&a["subreddit"]);
@@ -333,7 +333,20 @@ impl<P: Provider> Service<P> {
             return Ok(out);
         }
         let submission = if post {
-            Submission::Post(a)
+            Submission::Post(Post {
+                subreddit: sub,
+                title,
+                content: match a["link_url"].as_str() {
+                    Some(url) => Content::Link(url),
+                    None => Content::Text(a["body_markdown"].as_str()),
+                },
+                flair_id: a["flair_id"].as_str(),
+                flair_text: a["flair_text"].as_str(),
+                resubmit: a["resubmit"] == true,
+                nsfw: a["nsfw"].as_bool(),
+                spoiler: a["spoiler"].as_bool(),
+                send_replies: a["send_replies"].as_bool().unwrap_or(true),
+            })
         } else {
             Submission::Comment {
                 target: &target,
