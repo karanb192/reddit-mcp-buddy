@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines, Stdin},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines},
     sync::Mutex,
     time::timeout,
 };
@@ -35,15 +35,18 @@ fn ok(id: &V, result: V) -> V {
     json!({"jsonrpc":"2.0","id":id,"result":result})
 }
 
+struct Channel {
+    lines: Lines<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
+    out: Box<dyn AsyncWrite + Unpin + Send>,
+}
 #[derive(Default)]
 pub struct Session {
-    lines: Option<Lines<BufReader<Stdin>>>,
+    channel: Option<Channel>,
     form: Option<bool>,
     active: V,
     seq: u64,
 }
-async fn emit(value: &V) -> Res<()> {
-    let mut out = tokio::io::stdout();
+async fn emit(out: &mut (impl AsyncWrite + Unpin), value: &V) -> Res<()> {
     out.write_all(format!("{value}\n").as_bytes())
         .await
         .map_err(|_| "stdio output failed")?;
@@ -53,13 +56,13 @@ async fn emit(value: &V) -> Res<()> {
 }
 impl write::Confirm for Session {
     async fn ask(&mut self, message: String) -> Res<bool> {
-        let Some(lines) = &mut self.lines else {
+        let Some(Channel { lines, out }) = &mut self.channel else {
             return Err("No stdio confirmation channel".into());
         };
         self.seq += 1;
         let id = json!(format!("confirm-{}", self.seq));
         let schema = json!({"type":"object","properties":{"confirm":{"type":"boolean","title":"Submit to Reddit?","description":"true submits the full content, which may be longer than the preview, with the displayed options; false aborts."}},"required":["confirm"]});
-        emit(&json!({"jsonrpc":"2.0","method":"elicitation/create","id":id,"params":{"message":message,"requestedSchema":schema}})).await?;
+        emit(out,&json!({"jsonrpc":"2.0","method":"elicitation/create","id":id,"params":{"message":message,"requestedSchema":schema}})).await?;
         timeout(Duration::from_secs(300), async {
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(r) = serde_json::from_str::<V>(&line) else {
@@ -79,11 +82,14 @@ impl write::Confirm for Session {
                         && r["result"]["content"]["confirm"] == true);
                 }
                 if r.get("id").is_some() && r.get("method").is_some() {
-                    emit(&if r["method"] == "ping" {
-                        ok(&r["id"], json!({}))
-                    } else {
-                        error(&r["id"], -32000, "Awaiting confirmation")
-                    })
+                    emit(
+                        out,
+                        &if r["method"] == "ping" {
+                            ok(&r["id"], json!({}))
+                        } else {
+                            error(&r["id"], -32000, "Awaiting confirmation")
+                        },
+                    )
                     .await?
                 }
             }
@@ -159,16 +165,28 @@ impl<P: Provider> Service<P> {
             return Some(error(&V::Null, -32600, "Invalid Request"));
         }
         r.get("id")?;
-        let writer = if session.lines.is_some() {
+        let writer = if session.channel.is_some() {
             self.provider.writer()
         } else {
             None
         };
-        let write = writer.is_some();
+        let write = writer.is_some() && session.form.is_some();
         let result = match s(&r["method"]) {
             "initialize" => {
                 if session.form.is_some() {
                     return Some(error(id, -32600, "Already initialized"));
+                }
+                if !params["capabilities"].is_object()
+                    || !params["protocolVersion"].is_string()
+                    || params["capabilities"]["elicitation"]
+                        .get("form")
+                        .is_some_and(|form| !form.is_object())
+                {
+                    return Some(error(
+                        id,
+                        -32602,
+                        "Invalid client capabilities or protocol version",
+                    ));
                 }
                 session.form = Some(params["capabilities"]["elicitation"]["form"].is_object());
                 self.initialize(params, writer)
@@ -208,14 +226,25 @@ impl<P: Provider> Service<P> {
 }
 
 pub async fn stdio<P: Provider>(mut service: Service<P>) -> Res<()> {
+    serve_stream(&mut service, tokio::io::stdin(), tokio::io::stdout()).await
+}
+pub async fn serve_stream<P: Provider>(
+    service: &mut Service<P>,
+    input: impl AsyncRead + Unpin + Send + 'static,
+    output: impl AsyncWrite + Unpin + Send + 'static,
+) -> Res<()> {
     let mut session = Session {
-        lines: Some(BufReader::new(tokio::io::stdin()).lines()),
+        channel: Some(Channel {
+            lines: BufReader::new(Box::new(input) as Box<dyn AsyncRead + Unpin + Send>).lines(),
+            out: Box::new(output),
+        }),
         ..Default::default()
     };
     while let Some(line) = session
-        .lines
+        .channel
         .as_mut()
         .unwrap()
+        .lines
         .next_line()
         .await
         .map_err(|_| "stdio input failed")?
@@ -225,7 +254,7 @@ pub async fn stdio<P: Provider>(mut service: Service<P>) -> Res<()> {
             _ => Some(error(&V::Null, -32700, "Parse error")),
         };
         if let Some(reply) = reply {
-            emit(&reply).await?
+            emit(&mut session.channel.as_mut().unwrap().out, &reply).await?
         }
     }
     Ok(())

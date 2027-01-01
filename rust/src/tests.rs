@@ -937,3 +937,50 @@ async fn adapter_rules_and_flair_selector() {
         "required"
     );
 }
+#[tokio::test]
+async fn stdio_uses_negotiated_form_and_requires_an_explicit_yes() {
+    use tokio::io::AsyncReadExt;
+    let mut svc = fixture();
+    let mut input = String::new();
+    let mut send = |v: V| {
+        input.push_str(&format!("{v}\n"));
+    };
+    let comment = call("add_comment", json!({"post_id":"abc","text":"reply"}));
+    send(comment.clone());
+    send(comment.clone());
+    send(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{"form":{}}},"clientInfo":{"name":"fixture","version":"1"}}}),
+    );
+    send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    for (i, response) in [
+        json!({"action":"decline"}),
+        json!({"action":"cancel"}),
+        json!({"action":"accept","content":{"confirm":false}}),
+        json!({"action":"accept"}),
+        json!({"action":"accept","content":{"confirm":true}}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        send(comment.clone());
+        send(json!({"jsonrpc":"2.0","id":format!("confirm-{}",i+1),"result":response}));
+    }
+    let (mut client, out) = tokio::io::duplex(128 * 1024);
+    rpc::serve_stream(&mut svc, std::io::Cursor::new(input.into_bytes()), out)
+        .await
+        .unwrap();
+    let mut text = String::new();
+    client.read_to_string(&mut text).await.unwrap();
+    let replies: Vec<V> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies[0]["result"]["isError"], true);
+    assert_eq!(replies[1]["result"]["isError"], true);
+    assert_eq!(replies[3]["result"]["tools"], contract::CONTRACT["tools"]);
+    for i in 0..5 {
+        assert_eq!(replies[4 + 2 * i]["method"], "elicitation/create");
+        assert_eq!(replies[5 + 2 * i]["result"]["isError"] == true, i < 4)
+    }
+    assert_eq!(svc.provider.writes, vec![json!(["t3_abc", "reply"])]);
+}
