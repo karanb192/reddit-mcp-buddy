@@ -1,4 +1,6 @@
 use crate::*;
+mod reddit;
+use reddit::rejection;
 use reqwest::{Client,RequestBuilder,Response};
 use std::collections::{HashMap,VecDeque};
 use std::time::{Duration,SystemTime};
@@ -51,8 +53,6 @@ impl Auth{
 
 fn configured(c:&V)->bool{!s(&c["clientId"]).is_empty() && !s(&c["clientSecret"]).is_empty()}
 
-#[derive(Clone)]
-pub struct Page{pub data:V,pub fetched:String}
 struct Entry{page:Page,until:Instant,size:usize,uses:u64,last:Instant}
 #[derive(Default)]
 struct Cache{items:HashMap<String,Entry>,bytes:usize}
@@ -74,11 +74,9 @@ impl Cache{
 pub struct Api{
  pub auth:Auth,
  pub client:Client,
- pub mode:Mode,
  pub limit:usize,
  pub no_cache:bool,
  pub acting:Option<String>,
- pub gate:write::Gate,
  cache:Cache,
  requests:VecDeque<Instant>,
  #[cfg(test)]
@@ -100,16 +98,16 @@ pub fn retry_after(response:&Response)->Option<f64>{
 }
 
 impl Api{
- pub fn new(auth:Auth,mode:Mode,no_cache:bool)->Res<Self>{
+ pub fn new(auth:Auth,no_cache:bool)->Res<Self>{
  let ua=s(&auth.config["userAgent"]);
  let client=Client::builder().user_agent(if ua.is_empty(){"RedditBuddy/1.0 (by /u/karanb192)"}else{ua})
  .https_only(true).redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never())
  .timeout(Duration::from_secs(10)).build().map_err(|_|"Invalid HTTP configuration")?;
  let limit=if !configured(&auth.config){10}else if auth.user(){100}else{60};
- Ok(Self{auth,client,mode,limit,no_cache,acting:None,gate:write::Gate::default(),cache:Cache::default(),requests:VecDeque::new(),
+ Ok(Self{auth,client,limit,no_cache,acting:None,cache:Cache::default(),requests:VecDeque::new(),
  #[cfg(test)]mock:Default::default()})
  }
- pub fn require(&self)->Res<()>{
+ pub fn check_auth(&self)->Res<()>{
  if !configured(&self.auth.config){return Err(s(&contract::CONTRACT["access"]).to_owned())} Ok(())
  }
  pub fn charge(&mut self)->Res<()>{
@@ -207,7 +205,7 @@ impl Api{
  _=>return Err(format!("Reddit rejected the write (HTTP {code})")),
  }
  let data:V=r.json().await.map_err(|_|unknown)?;
- if !arr(&data["json"]["errors"]).is_empty(){return Err(write::rejection(&data["json"]["errors"]))}
+ if !arr(&data["json"]["errors"]).is_empty(){return Err(rejection(&data["json"]["errors"]))}
  Ok(data)
  }
 }

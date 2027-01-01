@@ -21,6 +21,8 @@ macro_rules! re {
  }}
 }
 mod api;
+mod provider;
+use provider::{Provider,Read,Service,Submission,Page,Image,ImageError,INACCESSIBLE};
 mod contract;
 mod images;
 mod links;
@@ -43,11 +45,11 @@ async fn main()->Result<(),String>{
  }}
  let home=std::env::home_dir().ok_or("Missing home directory")?;
  let auth=api::Auth::load(env,&home)?;
- let mut api=Api::new(auth,Mode::parse(&env("REDDIT_BUDDY_NSFW")),flag("REDDIT_BUDDY_NO_CACHE"))?;
+ let mut api=Api::new(auth,flag("REDDIT_BUDDY_NO_CACHE"))?;
  let requested=flag("REDDIT_BUDDY_WRITE");
- api.gate=write::Gate::configured(env);
  api.enable(!http,requested).await;
  if let Some(user)=&api.acting{eprintln!("Write tools enabled as u/{user} (stdio only)")}else if requested{eprintln!("Write tools requested but disabled. Check transport, credentials, identity and scopes.")}
  if let Err(e)=api.require(){eprintln!("{e}")}
- if http{rpc::http(api).await}else{rpc::stdio(api).await}
+ let service=Service{provider:api,mode:Mode::parse(&env("REDDIT_BUDDY_NSFW")),gate:write::Gate::configured(env)};
+ if http{rpc::http(service).await}else{rpc::stdio(service).await}
 }
