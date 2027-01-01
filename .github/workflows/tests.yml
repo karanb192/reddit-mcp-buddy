@@ -57,6 +57,23 @@ jobs:
             exit 1
           fi
 
+  rust:
+    name: Rust server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: node --import tsx rust/contract.mjs
+      - run: cargo fmt --manifest-path rust/Cargo.toml --check
+      - run: cargo build --manifest-path rust/Cargo.toml --locked
+      - run: cargo test --manifest-path rust/Cargo.toml --locked
+      - run: node rust/smoke.mjs
+
   unit-tests:
     name: Unit Tests
     runs-on: ubuntu-latest

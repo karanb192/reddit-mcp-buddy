@@ -89,6 +89,10 @@ Run `npx -y reddit-mcp-buddy` with `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET`
 
 A global install, a build from source and Docker are under [Other ways to install](#other-ways-to-install).
 
+### Rust server from source
+
+You can also [build the experimental Rust server](rust/README.md) for stdio or HTTP. It uses the same approved Reddit access. The npm package, desktop extension and Docker image still run TypeScript.
+
 ## What you can ask
 
 | Ask your assistant | What it calls |
