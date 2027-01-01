@@ -1,0 +1,739 @@
+use crate::*;
+use api::Auth;
+use reqwest::ResponseBuilderExt;
+use std::{collections::VecDeque, time::Duration};
+use tokio::time::advance;
+type Reply = (u16, Vec<u8>, Vec<(&'static str, &'static str)>);
+#[derive(Default)]
+pub struct Mock {
+    requests: Vec<reqwest::Request>,
+    replies: VecDeque<Reply>,
+}
+impl Mock {
+    fn json(&mut self, value: V) {
+        self.replies
+            .push_back((200, value.to_string().into_bytes(), vec![]))
+    }
+    fn code(&mut self, code: u16) {
+        self.replies.push_back((code, vec![], vec![]))
+    }
+    pub fn respond(&mut self, r: reqwest::Request) -> Res<reqwest::Response> {
+        let (code, body, headers) = self
+            .replies
+            .pop_front()
+            .expect("unexpected outbound request");
+        let mut b = axum::http::Response::builder()
+            .url(r.url().clone())
+            .status(code);
+        self.requests.push(r);
+        for (k, v) in headers {
+            b = b.header(k, v)
+        }
+        Ok(b.body(body).unwrap().into())
+    }
+}
+fn adapter() -> Api {
+    Api::new(Auth{config:json!({"clientId":"example","clientSecret":"fake-secret","username":"tester","refreshToken":"fake-refresh"}),from_env:true},false).unwrap()
+}
+fn token(scope: &str) -> V {
+    json!({"access_token":"fixture-bearer","token_type":"bearer","expires_in":3600,"scope":scope})
+}
+fn form(r: &reqwest::Request) -> V {
+    let mut values = json!({});
+    for (k, v) in url::form_urlencoded::parse(r.body().unwrap().as_bytes().unwrap()) {
+        values[k.as_ref()] = json!(v)
+    }
+    values
+}
+fn service<P: Provider>(provider: P) -> Service<P> {
+    Service {
+        provider,
+        mode: Mode::Never,
+        gate: Default::default(),
+    }
+}
+fn call(name: &str, a: V) -> V {
+    json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":name,"arguments":a}})
+}
+async fn run<P: Provider>(svc: &mut Service<P>, name: &str, a: V) -> Res<V> {
+    svc.call(name, &a, true, None::<&mut rpc::Session>)
+        .await
+        .map(|x| x.0)
+}
+
+#[tokio::test]
+async fn disposable_auth_file_and_env_precedence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".reddit-mcp-buddy");
+    std::fs::create_dir(&path).unwrap();
+    let path = path.join("auth.json");
+    let data = json!({"clientId":"local","clientSecret":"local-secret","username":"tester","password":"fake-password"});
+    std::fs::write(&path, data.to_string()).unwrap();
+    let load = |v: V| Auth::load(|k| s(&v[k]).to_owned(), dir.path());
+    let mut file = Api::new(
+        load(json!({"REDDIT_CLIENT_ID":"$UNRESOLVED"})).unwrap(),
+        false,
+    )
+    .unwrap();
+    file.enable(true, true).await;
+    assert!(file.writer().is_none());
+    file.mock.json(token("*"));
+    file.mock.json(json!({"data":{}}));
+    file.read(Read::User("tester")).await.unwrap();
+    assert_eq!(form(&file.mock.requests[0])["grant_type"], "password");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), data.to_string());
+    let auth = load(json!({"REDDIT_CLIENT_ID":"x","REDDIT_CLIENT_SECRET":"y"})).unwrap();
+    assert!(auth.from_env && !auth.user());
+    let mut app = Api::new(auth, false).unwrap();
+    app.enable(true, true).await;
+    assert_eq!(app.limit, 60);
+    app.mock.json(token("*"));
+    app.mock.json(json!({}));
+    app.read(Read::About("news")).await.unwrap();
+    assert_eq!(
+        form(&app.mock.requests[0])["grant_type"],
+        "client_credentials"
+    );
+    assert!(load(json!({"REDDIT_REFRESH_TOKEN":"foo"})).is_err());
+    assert!(load(json!({"REDDIT_REFRESH_TOKEN":"foo","REDDIT_PASSWORD":"foo"})).is_err());
+}
+
+#[tokio::test]
+async fn no_credentials_fail_before_every_read() {
+    let mut svc = service(Api::new(Auth::default(), false).unwrap());
+    for (name, args) in [
+        ("browse_subreddit", json!({"subreddit":"news"})),
+        (
+            "search_reddit",
+            json!({"query":"qq","subreddits":["aa","bb"]}),
+        ),
+        ("find_subreddits", json!({"query":"x","candidates":["aa"]})),
+        ("get_post_details", json!({"url":"redd.it/abcd"})),
+        ("get_post_images", json!({"post_id":"abc"})),
+        ("user_analysis", json!({"username":"test"})),
+    ] {
+        assert_eq!(
+            run(&mut svc, name, args).await.unwrap_err(),
+            contract::CONTRACT["access"]
+        )
+    }
+    assert!(svc.provider.image("https://i.redd.it/a", 1).await.is_err());
+    assert!(svc.provider.mock.requests.is_empty());
+    assert_eq!(
+        run(&mut svc, "reddit_explain", json!({"term":"aMa"}))
+            .await
+            .unwrap(),
+        contract::CONTRACT["terms"]["ama"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn token_refresh_cache_and_window() {
+    let mut api = adapter();
+    api.mock.json(token("*"));
+    api.mock.code(401);
+    api.mock.json(token("*"));
+    api.mock.code(503);
+    api.mock
+        .json(json!({"data":{"children":[{"data":{"id":"ok"}}]}}));
+    let search = || Read::Search {
+        sub: "a+b",
+        query: "x&y",
+        sort: "new",
+        time: "week",
+        limit: 12,
+        adult: false,
+    };
+    let mut first = api.read(search()).await.unwrap();
+    first.data[0]["id"] = json!("changed");
+    assert_eq!(api.read(search()).await.unwrap().data[0]["id"], "ok");
+    assert_eq!(api.mock.requests.len(), 5);
+    let r = &api.mock.requests[1];
+    assert_eq!(r.url().host_str(), Some("oauth.reddit.com"));
+    assert_eq!(r.url().path(), "/r/a%2Bb/search.json");
+    for (k, v) in [("raw_json", "1"), ("include_over_18", "off"), ("q", "x&y")] {
+        assert!(r.url().query_pairs().any(|(x, y)| x == k && y == v))
+    }
+    assert_eq!(form(&api.mock.requests[0])["grant_type"], "refresh_token");
+    for _ in 3..100 {
+        api.charge().unwrap()
+    }
+    assert!(api.charge().is_err());
+    api.read(search()).await.unwrap();
+    advance(Duration::from_secs(601)).await;
+    api.mock
+        .replies
+        .push_back((429, vec![], vec![("retry-after", "90")]));
+    assert_eq!(
+        api.read(search()).await.err().unwrap(),
+        "Reddit HTTP 429. Retry in 90s."
+    );
+    api.no_cache = true;
+    for _ in 0..2 {
+        api.mock.json(json!({}));
+        api.read(search()).await.unwrap();
+    }
+}
+
+async fn enabled() -> Api {
+    let mut api = adapter();
+    api.mock.json(token("identity read flair submit"));
+    api.mock.json(json!({"name":"Tester"}));
+    api.enable(true, true).await;
+    assert_eq!(api.writer(), Some("Tester"));
+    api
+}
+#[tokio::test]
+async fn startup_requires_stdio_opt_in_identity_and_scopes() {
+    for (stdio, opt) in [(false, true), (true, false)] {
+        let mut api = adapter();
+        api.enable(stdio, opt).await;
+        assert!(api.writer().is_none());
+    }
+    for (identity, scope) in [("tester", "read identity flair"), ("other", "*"), ("", "*")] {
+        let mut api = adapter();
+        api.mock.json(token(scope));
+        api.mock.json(json!({"name":identity}));
+        api.enable(true, true).await;
+        assert!(api.writer().is_none());
+    }
+    let mut api = adapter();
+    api.mock.json(json!({"error":"fake-secret"}));
+    api.enable(true, true).await;
+    assert!(api.writer().is_none());
+    let mut svc = service(enabled().await);
+    let mut http = rpc::Session::default();
+    let list = svc
+        .rpc(
+            &json!({"jsonrpc":"2.0","method":"tools/list","id":1}),
+            &mut http,
+        )
+        .await
+        .unwrap();
+    assert_eq!(arr(&list["result"]["tools"]).len(), 7);
+    for name in ["create_post", "add_comment", "subreddit_rules"] {
+        let result = svc.rpc(&call(name, json!({})), &mut http).await.unwrap();
+        assert!(s(&result["result"]["content"][0]["text"]).contains("Unknown tool"))
+    }
+}
+#[tokio::test]
+async fn posts_use_correct_forms_and_never_retry() {
+    let mut api = enabled().await;
+    api.mock
+        .json(json!({"json":{"errors":[],"data":{"id":"t3_abc","url":"https://redd.it/abc"}}}));
+    let args = json!({"title":"X","subreddit":"news","link_url":"https://example.org","nsfw":true,"send_replies":false,"resubmit":false});
+    assert_eq!(
+        api.publish(Submission::Post(&args)).await.unwrap()["post_id"],
+        "abc"
+    );
+    let r = &api.mock.requests[2];
+    assert_eq!(r.url().path(), "/api/submit");
+    assert_eq!(
+        form(r),
+        json!({"title":"X","sr":"news","kind":"link","url":"https://example.org","api_type":"json","sendreplies":"false","nsfw":"true","resubmit":"false"})
+    );
+    let comment = || Submission::Comment {
+        target: "t1_aa",
+        text: "reply",
+    };
+    api.mock.json(json!({"json":{"data":{"things":[{"data":{"id":"t1_bb","permalink":"/comments/abc/slug/bb"}}]}}}));
+    assert_eq!(api.publish(comment()).await.unwrap()["comment_id"], "bb");
+    assert_eq!(form(&api.mock.requests[3])["thing_id"], "t1_aa");
+    api.mock
+        .json(json!({"json":{"errors":[["RATELIMIT","wait 65 seconds fake-secret"]]}}));
+    let msg = api.publish(comment()).await.unwrap_err();
+    assert!(msg.contains("2 minute") && !msg.contains("fake-secret"));
+    for code in [403, 404, 429, 500, 307, 401] {
+        api.mock.code(code);
+        assert!(api.publish(comment()).await.is_err());
+    }
+    assert_eq!(api.mock.requests.len(), 11);
+    assert_eq!(api.auth.config["expiresAt"], 0)
+}
+
+#[tokio::test]
+async fn image_redirects_are_counted_and_token_free() {
+    let mut api = adapter();
+    for url in [
+        "http://i.redd.it/x",
+        "https://i.redd.it.example.com/x",
+        "https://user@i.redd.it/x",
+        "https://i.redd.it:8080/x",
+    ] {
+        assert!(api.image(url, 20).await.is_err())
+    }
+    let url = "https://i.redd.it/p.png";
+    api.mock
+        .replies
+        .push_back((302, vec![], vec![("location", "https://example.com/")]));
+    assert!(api.image(url, 20).await.is_err());
+    api.mock
+        .replies
+        .push_back((302, vec![], vec![("location", "https://preview.redd.it/x")]));
+    api.mock
+        .replies
+        .push_back((200, b"GIF89a".to_vec(), vec![]));
+    assert_eq!(api.image(url, 10).await.unwrap().1, "image/gif");
+    for r in &api.mock.requests {
+        assert!(!r.headers().contains_key("authorization"))
+    }
+    api.mock.replies.push_back((200, vec![0; 100], vec![]));
+    assert!(matches!(
+        api.image(url, 10).await,
+        Err(ImageError::Large(_))
+    ));
+    api.limit = 4;
+    assert!(matches!(
+        api.image(url, 10).await,
+        Err(ImageError::Limited(_))
+    ))
+}
+
+#[derive(Default)]
+struct Fixture {
+    thread: V,
+    about: V,
+    requirements: V,
+    writes: Vec<V>,
+    images: Vec<String>,
+    reads: usize,
+}
+impl Provider for Fixture {
+    fn require(&self) -> Res<()> {
+        Ok(())
+    }
+    fn limit(&self) -> usize {
+        100
+    }
+    fn writer(&self) -> Option<&str> {
+        Some("tester")
+    }
+    async fn read(&mut self, r: Read<'_>) -> Res<Page> {
+        self.reads += 1;
+        let posts = json!([{"id":"aa","over_18":false,"author":"ok","subreddit":"rust","score":2},{"title":"hidden","over_18":true},{"title":"unmarked"}]);
+        let data = match r {
+            Read::Thread { .. } => self.thread.clone(),
+            Read::Info(_) => json!({"subreddit":"rust"}),
+            Read::Share { .. } => json!("https://www.reddit.com/r/rust/comments/aa"),
+            Read::Find { .. } => {
+                json!([{"display_name":"large","subscribers":9000,"over18":false},{"display_name":"small","subscribers":2,"over18":false},{"display_name":"secret","subscribers":12}])
+            }
+            Read::Names(_) => {
+                json!([{"display_name":"rust","subscribers":2,"over18":false},{"display_name":"locked","subreddit_type":"private"},{"display_name":"nsfw","over18":true}])
+            }
+            Read::About(_) => json!({"over18":true,"public_description":"hidden"}),
+            Read::User(_) => json!({"name":"user","link_karma":2,"comment_karma":5}),
+            Read::History { comments: true, .. } => {
+                json!([{"id":"cc","body":"hidden"},{"id":"dd","body":"visible","over_18":false}])
+            }
+            Read::Browse { .. } | Read::Search { .. } | Read::History { .. } => posts,
+            Read::Capabilities(_) => self.about.clone(),
+            Read::Requirements(_) => self.requirements.clone(),
+            Read::Flairs(_) => json!([{"id":"a"},{"id":"b","mod_only":true}]),
+            Read::Rules(_) => json!([{"short_name":"Rule","description":"Example"}]),
+        };
+        Ok(Page::new(data))
+    }
+    async fn publish(&mut self, submission: Submission<'_>) -> Res<V> {
+        match submission {
+            Submission::Post(a) => {
+                self.writes.push(a.clone());
+                Ok(json!({"post_id":"abc","url":"https://redd.it/abc"}))
+            }
+            Submission::Comment { target, text } => {
+                self.writes.push(json!([target, text]));
+                Ok(json!({"comment_id":"def","permalink":"/example"}))
+            }
+        }
+    }
+    async fn image(&mut self, url: &str, budget: usize) -> Image {
+        self.images.push(url.into());
+        if url.ends_with("429") {
+            return Err(ImageError::Limited("429".into()));
+        }
+        if url.ends_with("dead") {
+            return Err(ImageError::Other("dead".into()));
+        }
+        let size = if url.ends_with("big") {
+            images::MAX
+        } else {
+            10
+        };
+        if size > budget {
+            return Err(ImageError::Large(Some(size as u64)));
+        }
+        Ok((vec![1; size], "image/jpeg"))
+    }
+}
+fn fixture() -> Service<Fixture> {
+    service(Fixture {
+        about: json!({"over18":false,"submission_type":"any"}),
+        requirements: json!({}),
+        ..Default::default()
+    })
+}
+
+#[tokio::test]
+async fn substitute_provider_through_mcp_and_keep_owner_lock() {
+    let mut svc = fixture();
+    for (name, args) in [
+        (
+            "browse_subreddit",
+            json!({"subreddit":"/r/news","include_nsfw":true,"include_subreddit_info":true}),
+        ),
+        (
+            "search_reddit",
+            json!({"query":"test","include_nsfw":true,"author":"u/ok"}),
+        ),
+        ("user_analysis", json!({"username":"u/test"})),
+        (
+            "find_subreddits",
+            json!({"query":"example","candidates":["rust","nsfw","locked","nope","r/Rust"]}),
+        ),
+    ] {
+        let reply = svc
+            .rpc(&call(name, args), &mut rpc::Session::default())
+            .await
+            .unwrap();
+        let data: V = serde_json::from_str(s(&reply["result"]["content"][0]["text"])).unwrap();
+        assert!(!data.to_string().contains("\"hidden\""));
+        match name {
+            "browse_subreddit" => {
+                assert_eq!(data["data_source"], "api");
+                assert_eq!(data["total_posts"], 1);
+                assert!(data.get("subreddit_info").is_none())
+            }
+            "search_reddit" => {
+                assert_eq!(data["nsfw_hidden"], 2);
+                assert_eq!(data["total_results"], 1)
+            }
+            "user_analysis" => {
+                assert_eq!(data["karma"]["total"], 7);
+                assert_eq!(data["nsfwHidden"], 3);
+                assert_eq!(data["recentComments"][0]["body"], "visible")
+            }
+            _ => {
+                assert_eq!(data["results"][0]["name"], "rust");
+                assert_eq!(data["total_results"], 2);
+                assert_eq!(data["small_hidden"], 1);
+                assert_eq!(data["nsfw_hidden"], 2);
+                assert_eq!(data["not_found"], json!(["nope"]));
+                assert_eq!(data["unavailable"][0]["reason"], "private")
+            }
+        }
+    }
+    assert!(svc.provider.reads >= 8);
+    assert_eq!(Mode::parse("typo"), Mode::Never);
+    svc.mode = Mode::Always;
+    assert_eq!(
+        run(&mut svc, "search_reddit", json!({"query":"x"}))
+            .await
+            .unwrap()["total_results"],
+        3
+    );
+    assert_eq!(
+        run(
+            &mut svc,
+            "search_reddit",
+            json!({"query":"x","include_nsfw":false})
+        )
+        .await
+        .unwrap()["total_results"],
+        2
+    );
+}
+#[tokio::test]
+async fn thread_urls_tree_and_full_text_links() {
+    let mut svc = fixture();
+    let post = json!({"id":"abc","selftext":"🙂".repeat(110),"over_18":false});
+    svc.provider.thread = json!({"post":post,"comments":[{"body":format!("{} [docs](https://example.com/test).","x".repeat(120)),"replies":[{"body":"https://example.com/a,"}]},{"body":"https://example.com/a"}]});
+    for url in [
+        "redd.it/abc",
+        "reddit.com/gallery/abc",
+        "old.reddit.com/user/test-user/comments/abc/slug",
+        "reddit.com/r/rust/s/code",
+        "https://reddit.com/r/rust/comments/abc",
+    ] {
+        let data=run(&mut svc,"get_post_details",json!({"url":url,"max_top_comments":1,"max_content_chars":100,"max_comment_chars":100,"extract_links":true})).await.unwrap();
+        assert_eq!(data["post"]["content_length"], 110);
+        assert_eq!(data["total_comments"], 3);
+        assert_eq!(arr(&data["top_comments"]).len(), 1);
+        assert_eq!(data["top_comments"][0]["body_truncated"], true);
+        assert_eq!(
+            data["extracted_links"],
+            json!(["https://example.com/test", "https://example.com/a"])
+        );
+    }
+    for url in [
+        "evil.example/r/news/comments/ab",
+        "reddit.com/search?q=/r/news/comments/ab",
+        "reddit.com/r/news/comments/ab_cd",
+        "ftp://reddit.com/comments/abc",
+    ] {
+        assert!(
+            run(&mut svc, "get_post_details", json!({"url":url}))
+                .await
+                .is_err()
+        )
+    }
+    for name in ["get_post_details", "get_post_images"] {
+        for value in [V::Null, json!(true), json!(0)] {
+            svc.provider.thread["post"]["over_18"] = value;
+            assert!(
+                run(&mut svc, name, json!({"post_id":"t3_abc"}))
+                    .await
+                    .unwrap_err()
+                    .contains(contract::NEVER)
+            )
+        }
+    }
+}
+#[test]
+fn link_cuts_and_input_limits() {
+    for (input, expect) in [
+        (
+            "[https://a.com](https://b.com)",
+            vec!["https://a.com", "https://b.com"],
+        ),
+        (
+            "<https://a.com>,<https://b.com>",
+            vec!["https://a.com", "https://b.com"],
+        ),
+        ("`https://a.com`.", vec!["https://a.com"]),
+        ("https://a.com/x(y).", vec!["https://a.com/x(y)"]),
+        (
+            "https://a.com/?q=[ok](open)",
+            vec!["https://a.com/?q=[ok](open)"],
+        ),
+        ("https://!", vec!["https://!"]),
+    ] {
+        assert_eq!(links::extract(input), expect)
+    }
+    assert!(contract::too_large(&json!({"items":vec![0;1000]})));
+    assert!(!contract::too_large(&json!({"items":vec![0;999]})));
+    for args in [
+        json!({"subreddit":"../test"}),
+        json!({"subreddit":"news","limit":101}),
+        json!({"subreddit":"news","sort":"bogus"}),
+        json!({"subreddit":"news","include_nsfw":1}),
+    ] {
+        assert!(contract::parse("browse_subreddit", &args, false).is_err())
+    }
+}
+
+#[tokio::test]
+async fn crossposts_links_and_image_limits() {
+    let mut svc = fixture();
+    let name = "get_post_images";
+    let args = json!({"post_id":"abc","subreddit":"rust","include_comments":true});
+    let mut post = json!({"id":"abc","over_18":false,"selftext":"https://i.redd.it/a","crosspost_parent":"t3_def","url":"https://i.redd.it/post.jpg"});
+    for shared in [
+        json!([]),
+        json!([{"over_18":true}]),
+        json!([{"over_18":false,"crosspost_parent":"t3_ghi"}]),
+    ] {
+        post["crosspost_parent_list"] = shared;
+        svc.provider.thread =
+            json!({"post":post,"comments":[{"id":"c1","body":"https://i.redd.it/b"}]});
+        let data = run(&mut svc, name, args.clone()).await.unwrap();
+        assert_eq!(data["images_returned"], 0);
+        assert!(svc.provider.images.is_empty());
+    }
+    svc.provider.thread = json!({"post":{"over_18":false,"gallery_data":{"items":[{"media_id":"b"},{"media_id":"a"}]},"media_metadata":{"a":{"e":"Image","s":{"u":"https://i.redd.it/big","x":1200},"p":[{"u":"https://preview.redd.it/small","x":800}]},"b":{"e":"Image","s":{"u":"https://i.redd.it/b","x":1600}}}}});
+    let (summary, blocks) = svc
+        .call(name, &args, false, None::<&mut rpc::Session>)
+        .await
+        .unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(summary["images"][1]["width"], 800);
+    assert_eq!(
+        svc.provider.images,
+        [
+            "https://i.redd.it/b",
+            "https://i.redd.it/big",
+            "https://preview.redd.it/small"
+        ]
+    );
+    svc.mode = Mode::Ask;
+    for (suffix, count) in [("dead", 12), ("429", 1), ("big", 1)] {
+        svc.provider.images.clear();
+        let links = (0..100)
+            .map(|i| format!("https://i.redd.it/{i}/{suffix}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        svc.provider.thread = json!({"post":{"over_18":false,"selftext":links}});
+        let message = svc
+            .rpc(&call(name, args.clone()), &mut rpc::Session::default())
+            .await
+            .unwrap();
+        assert_eq!(svc.provider.images.len(), count);
+        assert!(message.to_string().len() < 4 * 1024 * 1024)
+    }
+}
+struct Answer(bool);
+impl write::Confirm for Answer {
+    async fn ask(&mut self, message: String) -> Res<bool> {
+        assert!(message.contains("tester"));
+        Ok(self.0)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn exact_preview_replay_crosspost_and_interval() {
+    let mut svc = fixture();
+    let name = "create_post";
+    let mut a =
+        json!({"title":"A title","body_markdown":"a  b","subreddit":"rust","validate_only":true});
+    assert_eq!(run(&mut svc, name, a.clone()).await.unwrap()["valid"], true);
+    a["validate_only"] = json!(false);
+    a["spoiler"] = json!(true);
+    assert_eq!(
+        run(&mut svc, name, a.clone()).await.unwrap()["status"],
+        "confirmation_required"
+    );
+    a["body_markdown"] = json!("a b");
+    assert_eq!(
+        run(&mut svc, name, a.clone()).await.unwrap()["status"],
+        "confirmation_required"
+    );
+    assert!(svc.provider.writes.is_empty());
+    assert_eq!(
+        run(&mut svc, name, a.clone()).await.unwrap()["status"],
+        "live"
+    );
+    assert_eq!(
+        run(&mut svc, name, a.clone()).await.unwrap()["status"],
+        "unverified"
+    );
+    a["subreddit"] = json!("other");
+    assert!(
+        run(&mut svc, name, a.clone())
+            .await
+            .unwrap_err()
+            .contains("interval")
+    );
+    advance(Duration::from_secs(15)).await;
+    assert!(
+        svc.call(name, &a, true, Some(&mut Answer(false)))
+            .await
+            .is_err()
+    );
+    let data = svc
+        .call(name, &a, true, Some(&mut Answer(true)))
+        .await
+        .unwrap()
+        .0;
+    assert!(s(&data["warnings"][0]).contains("r/rust"));
+    assert_eq!(svc.provider.writes.len(), 2);
+}
+#[tokio::test(start_paused = true)]
+async fn comment_targets_expiry_and_hourly_floor() {
+    let mut svc = fixture();
+    svc.gate = write::Gate::configured(|_| "999".into());
+    let name = "add_comment";
+    for bad in [
+        json!({"text":"x"}),
+        json!({"text":"x","post_id":"aa","comment_id":"bb"}),
+        json!({"text":"x","url":"redd.it/abc"}),
+        json!({"text":"x","url":"https://evil.example/comments/abc"}),
+    ] {
+        assert!(run(&mut svc, name, bad).await.is_err())
+    }
+    let a = json!({"url":"https://reddit.com/r/rust/comments/abc/slug/def","text":"hello"});
+    assert_eq!(
+        run(&mut svc, name, a.clone()).await.unwrap()["would_comment"]["target"],
+        "t1_def"
+    );
+    advance(Duration::from_secs(900)).await;
+    assert_eq!(
+        run(&mut svc, name, a.clone()).await.unwrap()["status"],
+        "confirmation_required"
+    );
+    assert_eq!(
+        run(&mut svc, name, a.clone()).await.unwrap()["comment_id"],
+        "def"
+    );
+    assert!(
+        run(&mut svc, name, a)
+            .await
+            .unwrap()
+            .get("warnings")
+            .is_some()
+    );
+    assert_eq!(svc.provider.writes.len(), 1);
+    svc.gate = write::Gate::configured(|k| {
+        if k.contains("INTERVAL") {
+            "1".into()
+        } else {
+            "999".into()
+        }
+    });
+    for i in 0..30 {
+        let a = json!({"post_id":"aa","text":i.to_string()});
+        svc.call(name, &a, true, Some(&mut Answer(true)))
+            .await
+            .unwrap();
+        assert!(
+            run(&mut svc, name, json!({"post_id":"bb","text":"x"}))
+                .await
+                .unwrap_err()
+                .contains("15s")
+        );
+        advance(Duration::from_secs(15)).await;
+    }
+    let args = json!({"post_id":"aa","text":"next"});
+    assert!(
+        run(&mut svc, name, args.clone())
+            .await
+            .unwrap_err()
+            .contains("30 comments")
+    );
+    advance(Duration::from_secs(3600)).await;
+    assert_eq!(
+        run(&mut svc, name, args).await.unwrap()["status"],
+        "confirmation_required"
+    )
+}
+#[tokio::test(start_paused = true)]
+async fn rules_flairs_preflight_and_caps() {
+    let mut svc = fixture();
+    let data = run(&mut svc, "subreddit_rules", json!({"subreddit":"rust"}))
+        .await
+        .unwrap();
+    assert_eq!(arr(&data["flairs"]).len(), 1);
+    assert_eq!(data["rules"][0]["short_name"], "Rule");
+    let name = "create_post";
+    let mut a = json!({"subreddit":"rust","title":"Title","validate_only":true});
+    for req in [
+        json!({"is_flair_required":true}),
+        json!({"title_text_min_length":10}),
+        json!({"title_text_max_length":2}),
+        json!({"title_required_strings":["other"]}),
+        json!({"title_blacklisted_strings":["title"]}),
+        json!({"title_regexes":["^other"]}),
+        json!({"body_restriction_policy":"required"}),
+    ] {
+        svc.provider.requirements = req;
+        assert!(run(&mut svc, name, a.clone()).await.is_err())
+    }
+    a["link_url"] = json!("https://a.example.org/test");
+    for req in [
+        json!({"domain_blacklist":["example.org"]}),
+        json!({"domain_whitelist":["example.net"]}),
+    ] {
+        svc.provider.requirements = req;
+        assert!(run(&mut svc, name, a.clone()).await.is_err())
+    }
+    svc.provider.requirements = json!({"domain_whitelist":["example.org"]});
+    svc.provider.about["submission_type"] = json!("self");
+    assert!(run(&mut svc, name, a.clone()).await.is_err());
+    svc.provider.about["submission_type"] = json!("link");
+    svc.gate = write::Gate::configured(|_| "1".into());
+    run(&mut svc, name, a.clone()).await.unwrap();
+    a["validate_only"] = json!(false);
+    run(&mut svc, name, a.clone()).await.unwrap();
+    advance(Duration::from_secs(15)).await;
+    a["title"] = json!("Another");
+    assert!(run(&mut svc, name, a).await.unwrap_err().contains("cap"));
+    assert_eq!(svc.provider.writes.len(), 1)
+}
