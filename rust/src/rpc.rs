@@ -284,14 +284,24 @@ impl<P: Provider> Http<P> {
             return StatusCode::FORBIDDEN.into_response();
         }
         let origin = origin.cloned();
-        let mut response=match (req.method(),req.uri().path()){
- (&Method::OPTIONS,_)=>StatusCode::OK.into_response(),
- (&Method::GET,"/")=>"Reddit MCP Buddy Server (Streamable HTTP)\n".into_response(),
- (&Method::GET,"/health")=>axum::Json(json!({"status":"ok","server":"reddit-mcp-buddy","version":version(),"protocol":"MCP","transport":"streamable-http","features":{"sessions":false,"notifications":false,"resumability":false}})).into_response(),
- (&Method::POST,"/mcp")=>self.post(req).await,
- (_,"/mcp")=>(StatusCode::METHOD_NOT_ALLOWED,[(header::ALLOW,"POST, OPTIONS")],axum::Json(error(&V::Null,-32601,"Stateless mode accepts POST only"))).into_response(),
- _=>StatusCode::NOT_FOUND.into_response(),
- };
+        let mut response = match (req.method(), req.uri().path()) {
+            (&Method::OPTIONS, _) => StatusCode::OK.into_response(),
+            (&Method::GET, "/") => "Reddit MCP Buddy Server (Streamable HTTP)\n".into_response(),
+            (&Method::GET, "/health") => axum::Json(json!({
+                "status": "ok", "server": "reddit-mcp-buddy", "version": version(),
+                "protocol": "MCP", "transport": "streamable-http",
+                "features": {"sessions": false, "notifications": false, "resumability": false}
+            }))
+            .into_response(),
+            (&Method::POST, "/mcp") => self.post(req).await,
+            (_, "/mcp") => (
+                StatusCode::METHOD_NOT_ALLOWED,
+                [(header::ALLOW, "POST, OPTIONS")],
+                axum::Json(error(&V::Null, -32601, "Stateless mode accepts POST only")),
+            )
+                .into_response(),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        };
         let h = response.headers_mut();
         if let Some(origin) = origin {
             h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);

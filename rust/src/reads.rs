@@ -153,7 +153,17 @@ impl<P: Provider> Service<P> {
                     ),
                 )
             } else {
-                out["subreddit_info"] = json!({"name":d["display_name"],"subscribers":d["subscribers"],"description":if s(&d["public_description"]).is_empty(){&d["description"]}else{&d["public_description"]},"type":d["subreddit_type"],"created":iso(n(&d["created_utc"]).saturating_mul(1000)),"nsfw":d["over18"]})
+                let description = if s(&d["public_description"]).is_empty() {
+                    &d["description"]
+                } else {
+                    &d["public_description"]
+                };
+                out["subreddit_info"] = json!({
+                    "name": d["display_name"], "subscribers": d["subscribers"],
+                    "description": description, "type": d["subreddit_type"],
+                    "created": iso(n(&d["created_utc"]).saturating_mul(1000)),
+                    "nsfw": d["over18"]
+                });
             }
         }
         Ok(out)
@@ -261,7 +271,15 @@ impl<P: Provider> Service<P> {
                 suggestions += 1;
             }
             let desc = s(&d["public_description"]).trim();
-            shown.push(json!({"name":name,"url":format!("https://www.reddit.com/r/{}/",enc(name)),"title":d["title"].as_str().filter(|v|!v.is_empty()),"description":(!desc.is_empty()).then(||cut(desc,300)),"subscribers":d["subscribers"],"subscribers_as_of":when,"type":d["subreddit_type"],"nsfw":d["over18"].as_bool(),"source":if candidate{"assistant"}else{"reddit_search"},"confirmed_exists":true}))
+            shown.push(json!({
+                "name": name, "url": format!("https://www.reddit.com/r/{}/", enc(name)),
+                "title": d["title"].as_str().filter(|v| !v.is_empty()),
+                "description": (!desc.is_empty()).then(|| cut(desc, 300)),
+                "subscribers": d["subscribers"], "subscribers_as_of": when,
+                "type": d["subreddit_type"], "nsfw": d["over18"].as_bool(),
+                "source": if candidate { "assistant" } else { "reddit_search" },
+                "confirmed_exists": true
+            }));
         }
         let mut result = json!({"results":shown,"total_results":shown.len(),"not_found":missing,"unavailable":unavailable,"nsfw_hidden":hidden,"small_hidden":small});
         if !hidden_names.is_empty() {
@@ -371,11 +389,25 @@ impl<P: Provider> Service<P> {
             out["recentPosts"] = json!(recent)
         }
         if !comments.is_empty() {
-            out["recentComments"]=V::Array(comments.iter().filter(|c|n(&a["posts_limit"])>0||(!s(&c["id"]).is_empty()&&!s(&c["body"]).is_empty())).map(|c|{
- let body=s(&c["body"]);
- let mut preview=cut(body,200);if preview.len()<body.len(){preview.push_str("...")}
- json!({"id":c["id"],"body":preview,"score":n(&c["score"]),"subreddit":c["subreddit"].as_str().unwrap_or("unknown"),"postTitle":c["link_title"].as_str().unwrap_or("deleted"),"created":iso(n(&c["created_utc"]).saturating_mul(1000)),"url":c["permalink"].as_str().map(|p|format!("https://reddit.com{p}"))})
- }).collect())
+            let mut recent = vec![];
+            for c in comments {
+                let body = s(&c["body"]);
+                if n(&a["posts_limit"]) == 0 && (s(&c["id"]).is_empty() || body.is_empty()) {
+                    continue;
+                }
+                let mut preview = cut(body, 200);
+                if preview.len() < body.len() {
+                    preview.push_str("...")
+                }
+                recent.push(json!({
+                    "id": c["id"], "body": preview, "score": n(&c["score"]),
+                    "subreddit": c["subreddit"].as_str().unwrap_or("unknown"),
+                    "postTitle": c["link_title"].as_str().unwrap_or("deleted"),
+                    "created": iso(n(&c["created_utc"]).saturating_mul(1000)),
+                    "url": c["permalink"].as_str().map(|p| format!("https://reddit.com{p}"))
+                }));
+            }
+            out["recentComments"] = V::Array(recent);
         }
         if fallback {
             out["timeRangeNote"] = json!(format!(

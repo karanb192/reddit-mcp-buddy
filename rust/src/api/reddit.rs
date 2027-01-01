@@ -90,7 +90,7 @@ impl Provider for Api {
                     Err(e) if matches!(e.as_str(), "Reddit HTTP 403" | "Reddit HTTP 404") => {
                         Err(INACCESSIBLE.into())
                     }
-                    r => Ok(Page::new(r?["data"].take())),
+                    r => Ok(Page::new(r?["data"].clone())),
                 };
             }
             Find { .. } | Names(_) => {
@@ -119,7 +119,7 @@ impl Provider for Api {
                 return Ok(Page::new(
                     self.get(&format!("/user/{}/about.json", enc(user)), &[], 15)
                         .await?["data"]
-                        .take(),
+                        .clone(),
                 ));
             }
             History {
@@ -194,7 +194,7 @@ impl Provider for Api {
                 return Ok(Page::new(
                     self.get(&format!("/r/{}/about/rules.json", enc(sub)), &[], 15)
                         .await?["rules"]
-                        .take(),
+                        .clone(),
                 ));
             }
             Requirements(sub) => {

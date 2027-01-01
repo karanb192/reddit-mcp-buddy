@@ -984,3 +984,70 @@ async fn stdio_uses_negotiated_form_and_requires_an_explicit_yes() {
     }
     assert_eq!(svc.provider.writes, vec![json!(["t3_abc", "reply"])]);
 }
+#[tokio::test]
+async fn reddit_adapter_normalizes_threads_and_share_links() {
+    let mut svc = service(adapter());
+    svc.provider.mock.replies.push_back((
+        302,
+        vec![],
+        vec![(
+            "location",
+            "https://old.reddit.com/user/example-user/comments/abc/title",
+        )],
+    ));
+    svc.provider.mock.json(token("read"));
+    let child = json!({"kind":"t1","data":{"id":"c2","body":"note","replies":""}});
+    let replies =
+        json!({"data":{"children":[child,{"kind":"more","data":{}},{"kind":"t1","data":null}]}});
+    let post = json!({"kind":"t3","data":{"id":"abc","over_18":false}});
+    let comment = json!({"kind":"t1","data":{"id":"c1","body":"test","replies":replies}});
+    svc.provider
+        .mock
+        .json(json!([{"data":{"children":[post]}},{"data":{"children":[comment]}}]));
+    let detail = run(
+        &mut svc,
+        "get_post_details",
+        json!({"url":"https://reddit.com/r/news/s/Abc"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(detail["total_comments"], 2);
+    assert_eq!(detail["top_comments"][0]["replies"][0]["id"], "c2");
+    let requests = &svc.provider.mock.requests;
+    assert!(!requests[0].headers().contains_key("authorization"));
+    assert_eq!(
+        requests[2].url().path(),
+        "/r/u_example-user/comments/abc.json"
+    );
+    assert_eq!(
+        requests[2].headers()["authorization"],
+        "Bearer fixture-bearer"
+    );
+    svc.provider.mock.replies.push_back((
+        302,
+        vec![],
+        vec![("location", "https://foreign.example/r/news/comments/abc")],
+    ));
+    assert!(
+        run(
+            &mut svc,
+            "get_post_details",
+            json!({"url":"reddit.com/r/news/s/Bad"})
+        )
+        .await
+        .is_err()
+    );
+}
+#[tokio::test]
+async fn unexpected_provider_envelopes_do_not_crash_the_server() {
+    let mut api = adapter();
+    api.mock.json(token("read"));
+    for request in [
+        Read::User("example"),
+        Read::About("rust"),
+        Read::Rules("rust"),
+    ] {
+        api.mock.json(json!("unexpected"));
+        assert!(api.read(request).await.unwrap().data.is_null())
+    }
+}
