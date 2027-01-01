@@ -1,0 +1,607 @@
+{
+  "access": "Reddit ended logged-out RSS access on 2026-11-13 and stopped accepting new API access requests on 2026-10-31, so this server needs existing approved Reddit API credentials (REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET; see README -> Authentication). Reddit starts closing API access on 2027-01-12 for apps whose owners have not registered them at https://developers.reddit.com/app-registration. This is not a problem with the subreddit, post, or user you asked for.",
+  "instructions": {
+    "ask": "Reddit content browser and analyzer. Access posts, comments, and user data from Reddit.\n\nKEY CONCEPTS:\n- Subreddits: Communities like \"technology\", \"science\". Use without r/ prefix\n- Special subreddits: \"all\" (entire Reddit), \"popular\" (trending/default)\n- Sorting: \"hot\" (trending), \"new\" (recent), \"top\" (highest score), \"rising\" (gaining traction), \"controversial\" (disputed)\n- Time ranges: For \"top\" sort - \"hour\", \"day\", \"week\", \"month\", \"year\", \"all\"\n- Post IDs: Short codes like \"abc123\" from Reddit URLs\n- Usernames: Without u/ prefix (use \"spez\" not \"u/spez\")\n\nCOMMON QUERIES:\n- \"What's trending on Reddit?\" → browse_subreddit with subreddit=\"all\" and sort=\"hot\"\n- \"Top posts this week in technology\" → browse_subreddit with subreddit=\"technology\", sort=\"top\", time=\"week\"\n- \"Search for AI discussions\" → search_reddit with query=\"artificial intelligence\"\n- \"Get comments on a Reddit post\" → get_post_details with URL or just post_id\n- \"Analyze a Reddit user\" → user_analysis with username\n- \"Which subreddits cover X?\" or a subreddit name you are unsure of → find_subreddits with query (2 to 4 keywords) and your candidate names, before browsing or searching\n\nNSFW: left out of browse_subreddit, search_reddit and find_subreddits unless the call sets include_nsfw true. Set it only when the user asks for NSFW content.\n\nRate limits: 60 requests/minute. Cache TTL: 5 minutes.",
+    "never": "Reddit content browser and analyzer. Access posts, comments, and user data from Reddit.\n\nKEY CONCEPTS:\n- Subreddits: Communities like \"technology\", \"science\". Use without r/ prefix\n- Special subreddits: \"all\" (entire Reddit), \"popular\" (trending/default)\n- Sorting: \"hot\" (trending), \"new\" (recent), \"top\" (highest score), \"rising\" (gaining traction), \"controversial\" (disputed)\n- Time ranges: For \"top\" sort - \"hour\", \"day\", \"week\", \"month\", \"year\", \"all\"\n- Post IDs: Short codes like \"abc123\" from Reddit URLs\n- Usernames: Without u/ prefix (use \"spez\" not \"u/spez\")\n\nCOMMON QUERIES:\n- \"What's trending on Reddit?\" → browse_subreddit with subreddit=\"all\" and sort=\"hot\"\n- \"Top posts this week in technology\" → browse_subreddit with subreddit=\"technology\", sort=\"top\", time=\"week\"\n- \"Search for AI discussions\" → search_reddit with query=\"artificial intelligence\"\n- \"Get comments on a Reddit post\" → get_post_details with URL or just post_id\n- \"Analyze a Reddit user\" → user_analysis with username\n- \"Which subreddits cover X?\" or a subreddit name you are unsure of → find_subreddits with query (2 to 4 keywords) and your candidate names, before browsing or searching\n\nNSFW: this server never returns NSFW content. include_nsfw has no effect, NSFW posts cannot be opened, and NSFW items are left out of user_analysis. Tell the user if they ask for it; do not retry.\n\nRate limits: 60 requests/minute. Cache TTL: 5 minutes.",
+    "always": "Reddit content browser and analyzer. Access posts, comments, and user data from Reddit.\n\nKEY CONCEPTS:\n- Subreddits: Communities like \"technology\", \"science\". Use without r/ prefix\n- Special subreddits: \"all\" (entire Reddit), \"popular\" (trending/default)\n- Sorting: \"hot\" (trending), \"new\" (recent), \"top\" (highest score), \"rising\" (gaining traction), \"controversial\" (disputed)\n- Time ranges: For \"top\" sort - \"hour\", \"day\", \"week\", \"month\", \"year\", \"all\"\n- Post IDs: Short codes like \"abc123\" from Reddit URLs\n- Usernames: Without u/ prefix (use \"spez\" not \"u/spez\")\n\nCOMMON QUERIES:\n- \"What's trending on Reddit?\" → browse_subreddit with subreddit=\"all\" and sort=\"hot\"\n- \"Top posts this week in technology\" → browse_subreddit with subreddit=\"technology\", sort=\"top\", time=\"week\"\n- \"Search for AI discussions\" → search_reddit with query=\"artificial intelligence\"\n- \"Get comments on a Reddit post\" → get_post_details with URL or just post_id\n- \"Analyze a Reddit user\" → user_analysis with username\n- \"Which subreddits cover X?\" or a subreddit name you are unsure of → find_subreddits with query (2 to 4 keywords) and your candidate names, before browsing or searching\n\nNSFW: included by default on this server (its owner chose that). Pass include_nsfw false to leave it out.\n\nRate limits: 60 requests/minute. Cache TTL: 5 minutes."
+  },
+  "terms": {
+    "karma": {
+      "definition": "Reddit points earned from upvotes on posts and comments",
+      "origin": "Concept from Hinduism/Buddhism adapted for Reddit's scoring system",
+      "usage": "Users accumulate karma to show contribution quality",
+      "examples": [
+        "High karma users are often trusted more",
+        "Some subreddits require minimum karma to post"
+      ],
+      "relatedTerms": []
+    },
+    "cake day": {
+      "definition": "Anniversary of when a user joined Reddit",
+      "origin": "Reddit displays a cake icon next to usernames on this day",
+      "usage": "Users often get extra upvotes on their cake day",
+      "examples": [
+        "Happy cake day!",
+        "It's my cake day, AMA"
+      ],
+      "relatedTerms": []
+    },
+    "ama": {
+      "definition": "Ask Me Anything - Q&A session with interesting people",
+      "origin": "Started in r/IAmA subreddit",
+      "usage": "Celebrities, experts, or people with unique experiences answer questions",
+      "examples": [
+        "I am Elon Musk, AMA",
+        "I survived a plane crash, AMA"
+      ],
+      "relatedTerms": []
+    },
+    "eli5": {
+      "definition": "Explain Like I'm 5 - request for simple explanation",
+      "origin": "From r/explainlikeimfive subreddit",
+      "usage": "Used when asking for complex topics to be explained simply",
+      "examples": [
+        "ELI5: How does bitcoin work?",
+        "Can someone ELI5 quantum computing?"
+      ],
+      "relatedTerms": []
+    },
+    "til": {
+      "definition": "Today I Learned - sharing interesting facts",
+      "origin": "From r/todayilearned subreddit",
+      "usage": "Prefix for sharing newly discovered information",
+      "examples": [
+        "TIL bananas are berries",
+        "TIL about the Baader-Meinhof phenomenon"
+      ],
+      "relatedTerms": []
+    },
+    "op": {
+      "definition": "Original Poster - person who created the post",
+      "origin": "Common internet forum terminology",
+      "usage": "Refers to the person who started the discussion",
+      "examples": [
+        "OP delivers!",
+        "Waiting for OP to respond"
+      ],
+      "relatedTerms": []
+    },
+    "repost": {
+      "definition": "Content that has been posted before",
+      "origin": "Common issue on content aggregation sites",
+      "usage": "Often called out by users who've seen the content before",
+      "examples": [
+        "This is a repost from last week",
+        "General Reposti!"
+      ],
+      "relatedTerms": []
+    },
+    "brigading": {
+      "definition": "Coordinated effort to manipulate votes or harass",
+      "origin": "Named after military brigade tactics",
+      "usage": "Against Reddit rules, can result in bans",
+      "examples": [
+        "Don't brigade other subs",
+        "This looks like brigading"
+      ],
+      "relatedTerms": []
+    },
+    "/s": {
+      "definition": "Sarcasm indicator",
+      "origin": "HTML-style closing tag for sarcasm",
+      "usage": "Added to end of sarcastic comments to avoid misunderstanding",
+      "examples": [
+        "Yeah, that's totally going to work /s",
+        "Great idea /s"
+      ],
+      "relatedTerms": []
+    },
+    "banana for scale": {
+      "definition": "Using a banana to show size in photos",
+      "origin": "Started as a Reddit meme in 2013",
+      "usage": "Humorous way to provide size reference",
+      "examples": [
+        "Found this rock, banana for scale",
+        "No banana for scale?"
+      ],
+      "relatedTerms": []
+    },
+    "unknown": {
+      "definition": "Term not found in database. This might be a subreddit-specific term or newer slang.",
+      "origin": "Unknown",
+      "usage": "Try searching Reddit for this term to see how it's used",
+      "examples": [],
+      "relatedTerms": []
+    }
+  },
+  "tools": [
+    {
+      "name": "browse_subreddit",
+      "description": "Fetch posts from a subreddit sorted by your choice (hot/new/top/rising/controversial). Returns a post list with content, metadata, score, num_comments, and upvote_ratio. Needs Reddit API credentials.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "subreddit": {
+            "description": "Subreddit name without r/ prefix. Use specific subreddit (e.g., \"technology\"), \"all\" for Reddit-wide posts, or \"popular\" for trending across default subreddits",
+            "type": "string"
+          },
+          "sort": {
+            "default": "hot",
+            "type": "string",
+            "enum": [
+              "hot",
+              "new",
+              "top",
+              "rising",
+              "controversial"
+            ]
+          },
+          "time": {
+            "type": "string",
+            "enum": [
+              "hour",
+              "day",
+              "week",
+              "month",
+              "year",
+              "all"
+            ]
+          },
+          "limit": {
+            "default": 25,
+            "description": "Default 25, range (1-100). Change ONLY IF user specifies.",
+            "type": "number",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "include_nsfw": {
+            "description": "Leave unset to follow the server setting (NSFW hidden unless the server owner chose otherwise). Set true ONLY IF the user asks for NSFW content; set false to hide it. No effect on a server set to never return NSFW.",
+            "type": "boolean"
+          },
+          "include_subreddit_info": {
+            "default": false,
+            "description": "Include subreddit metadata like subscriber count and description",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "subreddit"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "search_reddit",
+      "description": "Search for posts across Reddit or specific subreddits. Returns matching posts with content and metadata. NSFW posts are left out unless include_nsfw is true, and a search inside an NSFW subreddit returns nothing without it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Search query"
+          },
+          "subreddits": {
+            "description": "Subreddits to search in, max 10 (leave empty for all)",
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "description": "Subreddit name without r/ prefix",
+              "type": "string"
+            }
+          },
+          "sort": {
+            "default": "relevance",
+            "type": "string",
+            "enum": [
+              "relevance",
+              "hot",
+              "top",
+              "new",
+              "comments"
+            ]
+          },
+          "time": {
+            "default": "all",
+            "type": "string",
+            "enum": [
+              "hour",
+              "day",
+              "week",
+              "month",
+              "year",
+              "all"
+            ]
+          },
+          "limit": {
+            "default": 25,
+            "description": "Default 25, range (1-100). Override ONLY IF user requests.",
+            "type": "number",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "author": {
+            "type": "string"
+          },
+          "flair": {
+            "type": "string"
+          },
+          "include_nsfw": {
+            "description": "Leave unset to follow the server setting (NSFW hidden unless the server owner chose otherwise). Set true ONLY IF the user asks for NSFW content; set false to hide it. No effect on a server set to never return NSFW.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "get_post_details",
+      "description": "Fetch a Reddit post with its comments. Requires EITHER url OR post_id. IMPORTANT: When using post_id alone, an extra API call is made to fetch the subreddit first (2 calls total). For better efficiency, always provide the subreddit parameter when known (1 call total). Post text is cut at max_content_chars (default 1000) and each comment at max_comment_chars (default 500); when content_truncated is true and you need more of the post text, call again with max_content_chars up to 40000 to read the whole post.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "post_id": {
+            "description": "Reddit post ID (e.g., \"1abc2d3\")",
+            "type": "string"
+          },
+          "subreddit": {
+            "description": "Subreddit name (optional with post_id, but more efficient if provided)",
+            "type": "string"
+          },
+          "url": {
+            "description": "Full Reddit URL (alternative to post_id)",
+            "type": "string"
+          },
+          "comment_limit": {
+            "default": 20,
+            "description": "How many comments to request from Reddit, replies included. Default 20, range (1-500). Change ONLY IF user asks.",
+            "type": "number",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "comment_sort": {
+            "default": "best",
+            "type": "string",
+            "enum": [
+              "best",
+              "top",
+              "new",
+              "controversial",
+              "qa"
+            ]
+          },
+          "comment_depth": {
+            "default": 3,
+            "description": "How many levels of each thread to return: 1 is top-level comments only, 2 adds their replies. Default 3, range (1-10). Override ONLY IF user specifies.",
+            "type": "number",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "extract_links": {
+            "default": false,
+            "type": "boolean"
+          },
+          "max_top_comments": {
+            "default": 5,
+            "description": "Most top-level comments to return, each with the replies Reddit sent for it. Default 5, range (1-20). Change ONLY IF user requests.",
+            "type": "number",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "max_content_chars": {
+            "default": 1000,
+            "description": "Most characters of the post text to return. Default 1000, up to 40000 (Reddit's own limit, so 40000 always returns the whole post). When content_truncated is true and you need more of the post text, call again with a higher value.",
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 40000
+          },
+          "max_comment_chars": {
+            "default": 500,
+            "description": "Most characters of each comment to return. Default 500, up to 10000 (Reddit's own limit). Comments cut short have body_truncated: true.",
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 10000
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "get_post_images",
+      "description": "Look at the images of a Reddit post: returns them as real images you can see (PNG, JPEG, GIF or WebP), plus a text list saying where each came from. Use it when get_post_details shows an image post (is_text_post false with an i.redd.it url) or a gallery, or when the answer is in a screenshot or table. Handles single images, galleries and inline images; set include_comments to also get images posted in comments. Only Reddit-hosted images (i.redd.it, preview.redd.it, external-preview.redd.it) are fetched. Each download attempt counts against the rate limit, including a retry at another size after a failed download, and a call makes at most max_images + 8 attempts. Requires EITHER url OR post_id; give subreddit with post_id to save a call.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "post_id": {
+            "description": "Reddit post ID (e.g., \"1abc2d3\")",
+            "type": "string"
+          },
+          "subreddit": {
+            "description": "Subreddit name (optional with post_id, but more efficient if provided)",
+            "type": "string"
+          },
+          "url": {
+            "description": "Full Reddit URL (alternative to post_id)",
+            "type": "string"
+          },
+          "include_comments": {
+            "default": false,
+            "description": "Also return images posted in comments (within the comments Reddit returns for the post). Default false.",
+            "type": "boolean"
+          },
+          "max_images": {
+            "default": 4,
+            "description": "Most images to return, 1-10. Default 4. Images are taken in order: post image or gallery first, then comments.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "max_width": {
+            "default": 1600,
+            "description": "Preferred maximum image width, in pixels. The largest size Reddit offers at or under this is tried first, then smaller ones. A wider size is returned only when no size at or under it downloads. Default 1600.",
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 4096
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "user_analysis",
+      "description": "Analyze a Reddit user's posting history, karma, and activity patterns. Returns posts, comments, and statistics.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "username": {
+            "description": "Reddit username without u/ prefix",
+            "type": "string"
+          },
+          "posts_limit": {
+            "default": 10,
+            "description": "Default 10, range (0-100). Change ONLY IF user specifies.",
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "comments_limit": {
+            "default": 10,
+            "description": "Default 10, range (0-100). Override ONLY IF user asks.",
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "time_range": {
+            "default": "month",
+            "description": "Time range for posts/comments (default: month). Note: When set to values other than \"all\", posts are sorted by top scores within that period. When set to \"all\", posts are sorted by newest",
+            "type": "string",
+            "enum": [
+              "day",
+              "week",
+              "month",
+              "year",
+              "all"
+            ]
+          },
+          "top_subreddits_limit": {
+            "default": 10,
+            "description": "Default 10, range (1-50). Change ONLY IF user requests.",
+            "type": "number",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "required": [
+          "username"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "find_subreddits",
+      "description": "Find subreddits for a topic and check subreddit names before you use them. Call this before browse_subreddit or search_reddit with any subreddit you are not sure exists. Give query as 2 to 4 keywords (not a sentence) and up to 10 candidate names. results: your confirmed candidates first, then Reddit's own search suggestions, each with a url, subscribers with an as-of time, an nsfw flag, its type (restricted means most accounts cannot post there) and its source. not_found: candidates Reddit did not return, or that are not valid names. unavailable: names that exist but are private, quarantined or banned; do not browse those. If the name check itself fails, candidates come back with confirmed_exists false, meaning unchecked. NSFW subreddits and suggestions under min_subscribers are left out and counted. Needs Reddit API credentials.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "2 to 4 keywords for the topic, as you would type them in a search box (e.g., \"budget cooking\", \"mechanical keyboards\"). NOT a sentence: Reddit matches words, so long phrases return unrelated subreddits."
+          },
+          "candidates": {
+            "description": "Up to 10 subreddit names you think fit, without r/. Each is checked against Reddit; names Reddit does not return come back in not_found.",
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          "include_nsfw": {
+            "description": "NSFW subreddits left out are counted in nsfw_hidden. Leave unset to follow the server setting (NSFW hidden unless the server owner chose otherwise). Set true ONLY IF the user asks for NSFW content; set false to hide it. No effect on a server set to never return NSFW.",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 10,
+            "description": "Default 10, range (1-50). Most Reddit search suggestions to return. Change ONLY IF user asks.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "min_subscribers": {
+            "default": 1000,
+            "description": "Default 1000. Search suggestions with fewer subscribers are left out and counted in small_hidden; your candidates are never filtered by size. Lower it ONLY IF the user wants niche or new communities.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "reddit_explain",
+      "description": "Get explanations of Reddit terms, slang, and culture. Returns definition, origin, usage, and examples.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "term": {
+            "type": "string",
+            "description": "Reddit term to explain (e.g., \"karma\", \"cake day\", \"AMA\")"
+          }
+        },
+        "required": [
+          "term"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "create_post",
+      "description": "Submit a text or link post to one subreddit. Mechanical rules run first; validate_only:true posts nothing. Ask the user before submitting; without elicitation, approval depends on the client.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "subreddit": {
+            "description": "Target subreddit (no r/ prefix), or u_<username> for your profile",
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "Post title, 1-300 chars"
+          },
+          "body_markdown": {
+            "description": "Self-post body (markdown). Omit for link posts",
+            "type": "string"
+          },
+          "link_url": {
+            "description": "Makes this a link post. Full http(s) URL",
+            "type": "string"
+          },
+          "flair_id": {
+            "description": "Flair template id (see subreddit_rules)",
+            "type": "string"
+          },
+          "flair_text": {
+            "description": "Custom flair text; only for text_editable flairs",
+            "type": "string"
+          },
+          "resubmit": {
+            "default": false,
+            "description": "Post a link even if already submitted here",
+            "type": "boolean"
+          },
+          "nsfw": {
+            "type": "boolean"
+          },
+          "spoiler": {
+            "type": "boolean"
+          },
+          "send_replies": {
+            "default": true,
+            "description": "Send inbox replies for this post",
+            "type": "boolean"
+          },
+          "validate_only": {
+            "default": false,
+            "description": "Dry run: check rules, post nothing",
+            "type": "boolean"
+          },
+          "media": {
+            "description": "Not supported: media posts cannot be made with this tool",
+            "type": "array",
+            "items": {}
+          },
+          "poster_path": {
+            "description": "Not supported: video posts cannot be made with this tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subreddit",
+          "title"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "add_comment",
+      "description": "Comment on a post or reply to a comment. Give exactly one target: post_id, comment_id, or url. Ask the user before submitting; without elicitation, approval depends on the client.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "post_id": {
+            "description": "Post to comment on (top level), e.g. \"1abc2d3\" or t3_1abc2d3",
+            "type": "string"
+          },
+          "comment_id": {
+            "description": "Comment to reply to, e.g. \"def456\" or t1_def456",
+            "type": "string"
+          },
+          "url": {
+            "description": "Reddit URL of the post or of the specific comment to reply to",
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "description": "Comment body (markdown)"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "subreddit_rules",
+      "description": "Fetch a subreddit's rules, posting requirements, capability flags, and flair choices in one cached call. Check before drafting a post.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "subreddit": {
+            "description": "Subreddit to inspect (no r/ prefix)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subreddit"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  ],
+  "posting": "POSTING (write tools enabled, acting as u/example_user):\n- Safe workflow: subreddit_rules first, then create_post with validate_only:true, then the real create_post\n- Ask the user before submitting. With MCP elicitation, the server requests confirmation directly. Otherwise, the preview-and-repeat flow relies on you and the client's tool approval; never repeat without the user's permission\n- Per-process hourly write caps and a minimum interval apply; when told to wait, wait"
+}
