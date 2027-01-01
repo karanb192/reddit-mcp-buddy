@@ -4,6 +4,7 @@
 .gstack
 node_modules
 dist
+rust
 coverage
 *.log
 *.mcpb
