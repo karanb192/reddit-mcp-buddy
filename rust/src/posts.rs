@@ -19,8 +19,8 @@ fn parse(u:&Url,writing:bool)->Res<Target>{
  let m=re!(r"(?i)^/([a-z0-9]{2,13})(?:\.[a-z]+)?/?$").captures(path).ok_or(bad)?;
  return Ok(Target{sub:String::new(),id:m[1].into(),comment:None})
  }
- let pattern=if writing{re!(r"(?i-u)^/(?:(?:r/([a-z0-9_]{2,21})|user/([a-z0-9_-]{3,20}))/)?comments/([a-z0-9]{2,13})(?:/[^/]*(?:/([a-z0-9]{2,13}))?)?/?$")}
- else{re!(r"(?i-u)^/(?:(?:r/(u_[a-z0-9_-]{3,20}|[a-z0-9_]+)|(?:user|u)/([a-z0-9_-]{3,20}))/comments|comments|gallery)/([a-z0-9]{2,13})(?:\.[a-z]+)?(?:/|$)")};
+ let pattern=if writing{re!(r"(?i)^/(?:(?:r/([a-z0-9_]{2,21})|user/([a-z0-9_-]{3,20}))/)?comments/([a-z0-9]{2,13})(?:/[^/]*(?:/([a-z0-9]{2,13}))?)?/?$")}
+ else{re!(r"(?i)^/(?:(?:r/(u_[a-z0-9_-]{3,20}|[a-z0-9_]+)|(?:user|u)/([a-z0-9_-]{3,20}))/comments|comments|gallery)/([a-z0-9]{2,13})(?:\.[a-z]+)?(?:/|$)")};
  let m=pattern.captures(path).ok_or(bad)?;
  let sub=if let Some(name)=m.get(1){contract::subreddit(name.as_str(),false)?}else if let Some(user)=m.get(2){format!("u_{}",user.as_str())}else{String::new()};
  Ok(Target{sub,id:m[3].to_owned(),comment:m.get(4).map(|v|v.as_str().to_owned())})
@@ -41,7 +41,7 @@ impl<P:Provider> Service<P>{
  pub async fn thread(&mut self,a:&V,images:bool)->Res<V>{
  let (mut sub,id)=if !s(&a["url"]).is_empty(){
  let mut u=reddit_url(s(&a["url"]))?;
- if let Some(m)=re!(r"(?i-u)^/r/(u_[a-z0-9_-]{3,20}|[a-z0-9_]+)/s/([a-z0-9_]+)/?$").captures(u.path()){
+ if let Some(m)=re!(r"(?i)^/r/(u_[a-z0-9_-]{3,20}|[a-z0-9_]+)/s/([a-z0-9_]+)/?$").captures(u.path()){
  if !matches!(u.host_str(),Some("reddit.com"|"www.reddit.com"|"m.reddit.com"|"old.reddit.com"|"new.reddit.com"|"np.reddit.com")){return Err("Invalid share host".into())}
  let sub=contract::subreddit(&m[1],false)?;
  let resolved=self.read(Read::Share{sub:&sub,code:&m[2]}).await?;
